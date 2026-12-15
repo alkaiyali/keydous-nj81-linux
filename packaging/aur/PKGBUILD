@@ -13,7 +13,7 @@ optdepends=('python-dbus-next: Bluetooth support (BlueZ D-Bus)'
             'python-bleak: Bluetooth support (alternative backend)')
 makedepends=('git')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/alkaiyali/keydous-nj81-linux/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('a351a42eafed67e3b0a0b3baa873ce2d2963093875a16a885b1e3a39abd554d6')
+sha256sums=('95a469d4308d6f50a3771eb931898d197fff9ad03bccc42fbef9306550f8d585')
 
 package() {
   cd "$srcdir/keydous-nj81-linux-$pkgver"
