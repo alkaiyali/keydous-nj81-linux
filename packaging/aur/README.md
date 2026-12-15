@@ -4,7 +4,9 @@ This directory contains a ready-to-submit Arch package:
 
 - `PKGBUILD`
 - `.SRCINFO` (generated with `makepkg --printsrcinfo`)
-- `keydous-nj81-1.0.0.tar.gz` source tarball (from the v1.0.0 GitHub release)
+
+`makepkg` downloads and extracts the source archive named in `source=()`
+itself; no tarball is stored in this directory.
 
 ## Local build check
 

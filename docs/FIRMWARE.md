@@ -99,7 +99,7 @@ GET = SET + 128 unless noted.
 | 0x09 | 0x89 | KEYMATRIX | matrix read: `[1]`=profile, `[2]`=chunk 0..7, 8×64=512 B |
 | 0x0A | 0x8A | KEYENABLE | key enable mask |
 | 0x0B | 0x8B | MACRO | `[1]`=index, `[2]`=chunk 0..3 - ignored on 0x0513 (see §8) |
-| 0x0C | 0x8C | USERPIC | RGB picture (read = 6-7 chunks of RGB bytes, see §9) |
+| 0x0C | 0x8C | USERPIC | RGB picture (read = 6 chunks × 64 B RGB bytes, see §9) |
 | 0x0D | — | AUDIO | music-follow stream (see §13) |
 | 0x0E | — | WINDOS | screen data stream (see §13) |
 | — | 0x8F | INFOR | device info |
@@ -259,10 +259,11 @@ assignments (type-19 specials) read from a factory-reset board:
 | PgDn | 87 | `[19,1,0,0]` | screen background color |
 | (nav) | 71 | `[19,2,0,0]` | unknown special |
 
-Keys with any non-empty Fn assignment are treated as **reserved** by the
-Linux GUI: base-layer remapping/reset is blocked so hardware shortcuts
-(Fn+Delete, Fn+PgUp/PgDn, brightness/media rows, connectivity keys)
-cannot be lost accidentally.
+In the Fn view, keys with any non-empty Fn assignment are marked as
+**reserved** so the Linux GUI warns before a remap overwrites a native
+shortcut (Fn+Delete, Fn+PgUp/PgDn, brightness/media rows, connectivity
+keys). The base layer is fully writable; per-key Fn reset is not offered
+because the factory Fn defaults are stored in firmware.
 
 ### 5.6 Hardware shortcuts & factory reset (from the NJ81 manual)
 
@@ -379,9 +380,9 @@ image on the keyboard LEDs, stored in five layers.
 
 * Write one key: `USERPIC_SIMPLE (0x14)` -
   `[0x14, layer 0..4, position 0..127, 0x00 x4, BIT7, r, g, b]`.
-* Bulk read: `GET_USERPIC (0x8C)` with `[1]`=0, `[2]`=chunk 0..6 -
-  concatenated replies carry 384 RGB bytes (128 keys x 3) in slot order.
-  Verified live on `0x0513`.
+* Bulk read: `GET_USERPIC (0x8C)` with `[1]`=layer 0..4, `[2]`=chunk 0..5 -
+  six 64-byte replies (no command echo) concatenate to 384 RGB bytes
+  (128 keys x 3) in slot order. Verified live on `0x0513`.
 * Activate a layer: `SET_LEDPARAM` mode 13, `param = layer * 16`
   (USEROP: layer 1→0, 2→16, 3→32, 4→48, 5→64).
 

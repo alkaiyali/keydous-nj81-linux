@@ -27,13 +27,13 @@ USB protocol** (`docs/FIRMWARE.md`).
 ### Debian / Ubuntu (APT)
 
 ```sh
-sudo install -Dm644 <(curl -sL https://yapplecunt.github.io/keydous-nj81-linux/apt-repo.asc) /etc/apt/keyrings/keydous-nj81.asc
-echo "deb [signed-by=/etc/apt/keyrings/keydous-nj81.asc] https://yapplecunt.github.io/keydous-nj81-linux/ stable main" \
+sudo install -Dm644 <(curl -sL https://alkaiyali.github.io/keydous-nj81-linux/apt-repo.asc) /etc/apt/keyrings/keydous-nj81.asc
+echo "deb [signed-by=/etc/apt/keyrings/keydous-nj81.asc] https://alkaiyali.github.io/keydous-nj81-linux/ stable main" \
   | sudo tee /etc/apt/sources.list.d/keydous-nj81.list
 sudo apt update && sudo apt install keydous-nj81
 ```
 
-Or grab the `.deb` straight from [Releases](https://github.com/YappLeCunt/keydous-nj81-linux/releases) and `sudo apt install ./keydous-nj81_*.deb`.
+Or grab the `.deb` straight from [Releases](https://github.com/alkaiyali/keydous-nj81-linux/releases) and `sudo apt install ./keydous-nj81_*.deb`.
 
 ### Arch (AUR)
 
