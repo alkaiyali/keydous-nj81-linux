@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build a .deb package for the Keydous NJ81 driver.
-# Usage: ./build-deb.sh [version]   (default 1.0.0)
+# Usage: ./build-deb.sh [version]   (default 1.1.0)
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VER="${1:-1.0.0}"
+VER="${1:-1.1.0}"
 ARCH="all"
 PKG="keydous-nj81_${VER}_${ARCH}.deb"
 STAGE="$(mktemp -d)"
@@ -27,6 +27,8 @@ cp -r "$SRC/keydous" "$ROOT/usr/lib/keydous-nj81/keydous"
 cp "$SRC/keydous-driver" "$ROOT/usr/lib/keydous-nj81/keydous-driver"
 cp -r "$SRC/docs" "$ROOT/usr/lib/keydous-nj81/docs"
 cp -r "$SRC/icons" "$ROOT/usr/lib/keydous-nj81/icons"
+find "$ROOT" -type d -name __pycache__ -prune -exec rm -rf {} +
+find "$ROOT" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 chmod +x "$ROOT/usr/lib/keydous-nj81/keydous-driver"
 
 cat > "$ROOT/usr/bin/keydous-nj81" <<'EOF'
@@ -58,7 +60,7 @@ StartupNotify=true
 StartupWMClass=keydousnj81
 EOF
 
-cp "$SRC/icons/keydous-nj81.png"        "$ROOT/usr/share/icons/hicolor/128x128/apps/keydous-nj81.png"
+cp "$SRC/icons/keydous-nj81-128.png"    "$ROOT/usr/share/icons/hicolor/128x128/apps/keydous-nj81.png"
 cp "$SRC/icons/keydous-nj81-64.png"     "$ROOT/usr/share/icons/hicolor/64x64/apps/keydous-nj81.png"
 cp "$SRC/icons/keydous-nj81-48.png"     "$ROOT/usr/share/icons/hicolor/48x48/apps/keydous-nj81.png"
 cp "$SRC/icons/keydous-nj81-32.png"     "$ROOT/usr/share/icons/hicolor/32x32/apps/keydous-nj81.png"
@@ -74,7 +76,7 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: YappLeCunt <yapplecunt@users.noreply.github.com>
 Depends: python3 (>= 3.8), python3-gi, gir1.2-webkit2-4.1
-Recommends: dbus-next | bleak
+Recommends: python3-dbus-next | python3-bleak
 Homepage: https://github.com/alkaiyali/keydous-nj81-linux
 Description: Open-source Linux driver and web GUI for the Keydous NJ81 keyboard
  Key mapping, Fn-layer editing, all RGB lighting effects with Dazzle color
@@ -111,7 +113,7 @@ EOF
 cat > "$STAGE/debian/changelog" <<EOF
 keydous-nj81 ($VER) stable; urgency=medium
 
-  * First release: desktop GUI + CLI for the Keydous NJ81 keyboard.
+  * Release 1.1.0: bug-fix release (GUI/restore/BLE/CLI/security/packaging).
 
  -- YappLeCunt <yapplecunt@users.noreply.github.com>  $(date -R)
 EOF

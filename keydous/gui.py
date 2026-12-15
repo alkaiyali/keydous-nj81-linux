@@ -8,8 +8,10 @@ image preview; this module owns all device writes and validation.
 
 import argparse
 import base64
+import binascii
 import json
 import os
+import socket
 import threading
 import time
 from contextlib import contextmanager
@@ -102,39 +104,69 @@ def _open_dev():
 # the follow streams (music/screen) can share it safely.
 _DEV_LOCK = threading.Lock()
 _SHARED = {"dev": None}
+_SHUTTING_DOWN = False
+FOLLOW_KINDS = {"music_follow2": "music", "music_follow3": "music",
+                "screen_color": "screen"}
+
+
+def _drop_device_locked():
+    dev = _SHARED["dev"]
+    _SHARED["dev"] = None
+    if dev is not None:
+        try:
+            dev.close()
+        except Exception:
+            pass
 
 
 @contextmanager
 def _device():
     with _DEV_LOCK:
+        if _SHUTTING_DOWN:
+            raise UsbBusError("driver is shutting down")
         if _SHARED["dev"] is None:
             dev = _open_dev()
             dev.open()
             _SHARED["dev"] = dev
-        yield _SHARED["dev"]
+        try:
+            yield _SHARED["dev"]
+        except (UsbBusError, OSError):
+            # Drop the dead handle so the next request re-enumerates /dev.
+            _drop_device_locked()
+            raise
 
 
 def _follow_send(payload):
     with _DEV_LOCK:
+        if _SHUTTING_DOWN:
+            raise UsbBusError("driver is shutting down")
         dev = _SHARED["dev"]
         if dev is None:
             dev = _open_dev()
             dev.open()
             _SHARED["dev"] = dev
-        dev.send_feature(payload)
+        try:
+            dev.send_feature(payload)
+        except (UsbBusError, OSError):
+            _drop_device_locked()
+            raise
 
 
 _FOLLOW = FollowSession(_follow_send)
 
 
+def _stop_follow_for_mode(name):
+    """Stop a running follow stream when the LED mode no longer matches it."""
+    if name in FOLLOW_KINDS:
+        if _FOLLOW.running and _FOLLOW.kind != FOLLOW_KINDS[name]:
+            _FOLLOW.stop()
+    elif _FOLLOW.running:
+        _FOLLOW.stop()
+
+
 def _close_device():
     with _DEV_LOCK:
-        if _SHARED["dev"] is not None:
-            try:
-                _SHARED["dev"].close()
-            except Exception:
-                pass
-            _SHARED["dev"] = None
+        _drop_device_locked()
 
 
 def _light_view(light):
@@ -169,23 +201,10 @@ LIGHT_PRESETS = [
 ]
 
 
+# None = not probed in this process, True = last screen upload succeeded,
+# False = upload/unavailable. Probed only explicitly before upload (the
+# vendor probe changes screen-controller state).
 _screen_cache = {"at": 0.0, "present": None}
-
-
-def _screen_available():
-    """Probe the RGB565 screen at most once every 30 seconds."""
-    now = time.time()
-    if _screen_cache["present"] is not None and now - _screen_cache["at"] < 30:
-        return _screen_cache["present"]
-    present = False
-    try:
-        with _device() as dev:
-            present = protocol.Screen(dev).probe(size=0, box=(0, 0, 0, 0),
-                                                 tries=3)
-    except Exception:
-        present = False
-    _screen_cache.update(at=now, present=present)
-    return present
 
 
 def _status():
@@ -218,17 +237,22 @@ def _status():
 
 def _matrix(body):
     fn = bool(body.get("fn"))
-    profile = int(body.get("profile", 0))
+    profile = None
+    if "profile" in body:
+        profile = int(body["profile"])
+        if not 0 <= profile <= 5:
+            raise ValueError("profile must be 0..5")
     with _device() as dev:
         kb = protocol.Keyboard(dev)
-        if "profile" not in body:
+        if profile is None:
             profile = kb.profile()
         matrix = protocol.Matrix(dev)
         raw = matrix.read_fn(profile) if fn else matrix.read(profile)
         # The base layer is fully writable. In the Fn view, report the
         # positions that hold native shortcuts so the UI can warn before
         # they are overwritten (no lock).
-        reserved = ([pos for pos, cfg in enumerate(raw) if any(cfg)]
+        reserved = ([pos for pos, cfg in enumerate(raw)
+                     if keyconfig.is_native_special(cfg)]
                     if fn else [])
     return {
         "profile": profile,
@@ -254,6 +278,8 @@ def _set_key(body):
     profile = int(body.get("profile", 0))
     if not 0 <= position < protocol.Matrix.MATRIX_SIZE:
         raise ValueError("invalid matrix position")
+    if not 0 <= profile <= 5:
+        raise ValueError("profile must be 0..5")
     fn = bool(body.get("fn"))
     warning = None
     if body.get("reset"):
@@ -270,7 +296,7 @@ def _set_key(body):
     with _device() as dev:
         matrix = protocol.Matrix(dev)
         if fn:
-            if any(matrix.read_fn(profile)[position]):
+            if keyconfig.is_native_special(matrix.read_fn(profile)[position]):
                 warning = "overwrote a native Fn shortcut"
             matrix.set_fn_key(position, cfg, profile)
         else:
@@ -280,7 +306,10 @@ def _set_key(body):
 
 def _light_param(name, body):
     if body.get("param") is not None:
-        return int(body["param"])
+        param = int(body["param"])
+        if not 0 <= param <= 255:
+            raise ValueError("param must be 0..255")
+        return param
     if body.get("option") is None or name not in LIGHT_OPTIONS:
         return protocol.YC500_PARAM[protocol.LED_MODES[name]]
     option = int(body["option"])
@@ -296,11 +325,6 @@ def _set_light(body):
     mode = protocol.LED_MODES.get(name)
     if mode is None:
         return {"ok": False, "error": f"unknown mode {name}"}
-    # Leaving a follow mode stops the stream (music/screen capture runs
-    # only while its mode is active).
-    if name not in ("music_follow2", "music_follow3", "screen_color"):
-        if _FOLLOW.running:
-            _FOLLOW.stop()
     speed = max(0, min(4, int(body.get("speed", 0))))
     value = max(0, min(4, int(body.get("value", 4))))
     rgb = int(body.get("rgb", 0xFFFFFF))
@@ -308,6 +332,9 @@ def _set_light(body):
         raise ValueError("rgb must be a 24-bit color")
     param = _light_param(name, body)
     dazzle = bool(body.get("dazzle")) and mode in protocol.LED_DAZZLE_MODES
+    # Leaving a follow mode (or switching music <-> screen) stops the old
+    # stream before applying the new effect.
+    _stop_follow_for_mode(name)
     with _device() as dev:
         kb = protocol.Keyboard(dev)
         kb.set_light(mode, speed=speed, value=value, param=param,
@@ -341,6 +368,7 @@ def _set_picture(body):
         pixels[position] = tuple(
             max(0, min(255, int(item[channel])))
             for channel in ("r", "g", "b"))
+    _stop_follow_for_mode("user_picture")
     with _device() as dev:
         protocol.UserPicture(dev).set_pixels(
             layer, ((position, *rgb) for position, rgb in pixels.items()))
@@ -366,11 +394,20 @@ def _set_screen(body):
     if not isinstance(box, (list, tuple)) or len(box) != 4:
         raise ValueError("box must be [left, top, right, bottom]")
     box = tuple(int(value) for value in box)
-    pixels = base64.b64decode(raw)
+    try:
+        pixels = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("image must be valid base64") from exc
+    if not pixels:
+        raise ValueError("image must be base64 RGB565 data")
+    delay = int(body.get("delay", 0))
+    if not 0 <= delay <= 255:
+        raise ValueError("delay must be 0..255")
+    _stop_follow_for_mode("user_picture")
     with _device() as dev:
         protocol.Screen(dev).upload_rgb565(
             pixels, frame=layer, total_frames=1,
-            delay=int(body.get("delay", 0)), box=box)
+            delay=delay, box=box)
         protocol.Keyboard(dev).set_light(
             protocol.LED_MODES["user_picture"], speed=0, value=4,
             param=layer * 16, r=0, g=0, b=0)
@@ -388,19 +425,54 @@ def _set_rate(body):
     return {"ok": True, "report_rate": hz}
 
 
+_BOOL_OPTIONS = ("win_key_lock", "system", "wasd_arrow_exchange", "led_off",
+                 "s_led_off", "keyboard_mode", "keyboard_lock")
+_BYTE_OPTIONS = ("fn_matrix", "power_save")
+
+
 def _set_option(body):
-    kw = {key: int(value) for key, value in body.items() if key != "action"}
+    kw = {}
+    for key, value in body.items():
+        if key == "action":
+            continue
+        if key in _BOOL_OPTIONS:
+            if isinstance(value, bool):
+                kw[key] = int(value)
+            else:
+                try:
+                    n = int(value)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{key} must be 0 or 1") from exc
+                if n not in (0, 1):
+                    raise ValueError(f"{key} must be 0 or 1")
+                kw[key] = n
+        elif key in _BYTE_OPTIONS:
+            try:
+                n = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} must be 0..255") from exc
+            if not 0 <= n <= 255:
+                raise ValueError(f"{key} must be 0..255")
+            kw[key] = n
+        else:
+            raise ValueError(f"unknown option {key}")
+    if not kw:
+        raise ValueError("no option given")
     with _device() as dev:
         protocol.Keyboard(dev).set_keyboard_option(**kw)
     return {"ok": True}
 
 
 def _reset():
+    _FOLLOW.stop()
     with _device() as dev:
         protocol.Keyboard(dev).reset()
-    # The vendor UI waits for the firmware to rewrite its defaults before
-    # reloading state.  Do the same so the next status read is meaningful.
-    time.sleep(5)
+        # The vendor UI waits for the firmware to rewrite its defaults before
+        # reloading state. Keep the device lock held during that wait so
+        # polls/other requests cannot touch the keyboard mid-reset.
+        time.sleep(5)
+    _battery_cache.update(at=0.0, value=None)
+    _screen_cache.update(at=0.0, present=None)
     return {"ok": True}
 
 
@@ -408,6 +480,16 @@ def _set_follow(body):
     action = str(body.get("action", ""))
     if action == "start":
         kind = str(body.get("kind", ""))
+        if kind not in ("music", "screen"):
+            raise FollowError(f"unknown follow kind {kind}")
+        with _device() as dev:
+            cur = protocol.Keyboard(dev).get_light()
+        mode_name = next((n for n, value in protocol.LED_MODES.items()
+                          if value == cur["mode"]), "")
+        if FOLLOW_KINDS.get(mode_name) != kind:
+            raise FollowError(
+                f"keyboard LED mode is {mode_name or cur['mode']!r}, not a "
+                f"{kind} follow mode; apply that effect first")
         _FOLLOW.start(kind)
     elif action == "stop":
         _FOLLOW.stop()
@@ -420,22 +502,37 @@ def _set_profile(body):
     profile = int(body.get("profile", 0))
     if not 0 <= profile <= 5:
         raise ValueError("profile must be 0..5")
+    _FOLLOW.stop()
     with _device() as dev:
         protocol.Keyboard(dev).set_profile(profile)
     return {"ok": True, "profile": profile}
 
 
 def _power(body):
+    setting = body.get("action") == "set"
+    debounce = sleep = battery_lp = None
+    if setting:
+        if "debounce" in body:
+            debounce = int(body["debounce"])
+            if not 0 <= debounce <= 255:
+                raise ValueError("debounce must be 0..255 ms")
+        sleep = {}
+        for key in ("time_bt", "time_24", "deep_bt", "deep_24"):
+            if key in body:
+                value = int(body[key])
+                if not 0 <= value <= 0xFFFF:
+                    raise ValueError(f"{key} must be 0..65535 minutes")
+                sleep[key] = value
+        if "battery_lp" in body:
+            battery_lp = int(body["battery_lp"])
+            if not 0 <= battery_lp <= 100:
+                raise ValueError("battery_lp must be 0..100")
     with _device() as dev:
         kb = protocol.Keyboard(dev)
-        if body.get("action") == "set":
+        if setting:
             updates = {}
-            if "debounce" in body:
-                updates["debounce"] = kb.set_debounce(int(body["debounce"]))
-            sleep = {}
-            for key in ("time_bt", "time_24", "deep_bt", "deep_24"):
-                if key in body:
-                    sleep[key] = int(body[key])
+            if debounce is not None:
+                updates["debounce"] = kb.set_debounce(debounce)
             if sleep:
                 cur = kb.sleep_time()
                 updates["sleep"] = kb.set_sleep_time(
@@ -443,8 +540,8 @@ def _power(body):
                     time_24=sleep.get("time_24", cur[1]),
                     deep_bt=sleep.get("deep_bt", cur[2]),
                     deep_24=sleep.get("deep_24", cur[3]))
-            if "battery_lp" in body:
-                updates["battery_lp"] = kb.set_battery_lp(int(body["battery_lp"]))
+            if battery_lp is not None:
+                updates["battery_lp"] = kb.set_battery_lp(battery_lp)
             return {"ok": True, "updated": updates}
         return {
             "debounce": kb.debounce(),
@@ -493,17 +590,22 @@ def _backup(body):
         kb = protocol.Keyboard(dev)
         matrix = protocol.Matrix(dev)
         light = _light_view(kb.get_light())
+        try:
+            battery_lp = kb.battery_lp()
+        except Exception:
+            battery_lp = None
         data = {
             "device": "Keydous NJ81",
             "firmware": kb.firmware_version(),
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "profile": kb.profile(),
             "profiles": [],
             "light": light,
             "options": kb.keyboard_option(),
             "report_rate": kb.report_rate(),
             "debounce": kb.debounce(),
             "sleep": list(kb.sleep_time()),
-            "battery_lp": kb.battery_lp(),
+            "battery_lp": battery_lp,
             "pictures": {},
         }
         for p in range(6):
@@ -511,6 +613,8 @@ def _backup(body):
                 "profile": p,
                 "base": matrix.read(p),
                 "fn": matrix.read_fn(p),
+                "options": kb.keyboard_option(p),
+                "report_rate": kb.report_rate(p),
             })
         pic = protocol.UserPicture(dev)
         for layer in range(protocol.UserPicture.LAYERS):
@@ -531,36 +635,159 @@ def _norm_cfg(cfg):
     return values
 
 
+def _int_value(value, lo, hi, label):
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be an integer")
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be an integer") from exc
+    if not lo <= number <= hi:
+        raise ValueError(f"{label} must be {lo}..{hi}")
+    return number
+
+
+def _validate_options(opts, where="options"):
+    if not isinstance(opts, dict):
+        raise ValueError(f"{where} must be an object")
+    kw = {}
+    for key in _BOOL_OPTIONS:
+        if key not in opts:
+            continue
+        value = opts[key]
+        if isinstance(value, bool):
+            kw[key] = int(value)
+        else:
+            kw[key] = _int_value(value, 0, 1, f"{where}.{key}")
+    for key in _BYTE_OPTIONS:
+        if key in opts:
+            kw[key] = _int_value(opts[key], 0, 255, f"{where}.{key}")
+    return kw
+
+
+def _validate_rate(value, label):
+    rate = _int_value(value, 0, 10 ** 9, label)
+    if rate not in (125, 250, 500, 1000):
+        raise ValueError(f"{label} must be 125, 250, 500, or 1000 Hz")
+    return rate
+
+
 def _restore(body):
     data = body.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("profiles"), list):
         raise ValueError("backup data missing")
-    # Validate every profile/key entry up front so a malformed backup cannot
-    # leave the keyboard half-restored.
+    # Validate and normalize EVERY section before touching the keyboard so a
+    # malformed backup can never leave it half-restored.
     profiles = []
     for prof in data["profiles"]:
         if not isinstance(prof, dict):
             raise ValueError("invalid profile entry in backup")
-        p = int(prof.get("profile", -1))
-        if not 0 <= p <= 5:
-            continue
-        base = prof.get("base")
-        fn = prof.get("fn")
+        if "profile" not in prof:
+            raise ValueError("profile number missing in backup")
+        p = _int_value(prof["profile"], 0, 5, "profile")
         base_cfg = None
         fn_cfg = None
-        if isinstance(base, list) and len(base) == protocol.Matrix.MATRIX_SIZE:
+        if "base" in prof:
+            base = prof["base"]
+            if (not isinstance(base, list)
+                    or len(base) != protocol.Matrix.MATRIX_SIZE):
+                raise ValueError(
+                    f"base matrix for profile {p} must have 128 entries")
             base_cfg = [_norm_cfg(cfg) for cfg in base]
             if any(cfg is None for cfg in base_cfg):
                 raise ValueError(f"invalid base config in profile {p}")
-        if isinstance(fn, list) and len(fn) == protocol.Matrix.MATRIX_SIZE:
+        if "fn" in prof:
+            fn = prof["fn"]
+            if (not isinstance(fn, list)
+                    or len(fn) != protocol.Matrix.MATRIX_SIZE):
+                raise ValueError(
+                    f"Fn matrix for profile {p} must have 128 entries")
             fn_cfg = [_norm_cfg(cfg) for cfg in fn]
             if any(cfg is None for cfg in fn_cfg):
                 raise ValueError(f"invalid Fn config in profile {p}")
-        profiles.append((p, base_cfg, fn_cfg))
+        opts = None
+        if prof.get("options") is not None:
+            opts = _validate_options(prof["options"],
+                                     f"profile {p} options")
+        rate = None
+        if prof.get("report_rate") is not None:
+            rate = _validate_rate(prof["report_rate"],
+                                  f"profile {p} report_rate")
+        profiles.append((p, base_cfg, fn_cfg, opts, rate))
+
+    light_plan = None
+    if data.get("light") is not None:
+        light = data["light"]
+        if not isinstance(light, dict):
+            raise ValueError("light must be an object")
+        name = light.get("name")
+        if name in protocol.LED_MODES:
+            rgb = _int_value(light.get("rgb", 0xFFFFFF), 0, 0xFFFFFF,
+                             "light.rgb")
+            speed = _int_value(light.get("speed", 0), 0, 4, "light.speed")
+            value = _int_value(light.get("value", 4), 0, 4, "light.value")
+            param = None
+            if light.get("param") is not None:
+                param = _int_value(light["param"], 0, 255, "light.param")
+            elif isinstance(light.get("option"), dict):
+                option = light["option"].get("value")
+                if option is not None:
+                    option = _int_value(option, 0, 255, "light.option")
+                    param = _light_param(name, {"option": option})
+            light_plan = (name, speed, value, param, rgb,
+                          bool(light.get("dazzle")))
+
+    debounce = None
+    if "debounce" in data and data["debounce"] is not None:
+        debounce = _int_value(data["debounce"], 0, 255, "debounce")
+    sleep = None
+    if "sleep" in data and data["sleep"] is not None:
+        sl = data["sleep"]
+        if not isinstance(sl, list) or len(sl) != 4:
+            raise ValueError("sleep must contain four values")
+        sleep = tuple(_int_value(x, 0, 0xFFFF, f"sleep[{i}]")
+                      for i, x in enumerate(sl))
+    battery_lp = None
+    if data.get("battery_lp") is not None:
+        battery_lp = _int_value(data["battery_lp"], 0, 100, "battery_lp")
+    pictures = []
+    if data.get("pictures") is not None:
+        pics = data["pictures"]
+        if not isinstance(pics, dict):
+            raise ValueError("pictures must be an object")
+        for layer_key, pixels in pics.items():
+            layer_i = _int_value(layer_key, 0,
+                                 protocol.UserPicture.LAYERS - 1,
+                                 "picture layer")
+            if not isinstance(pixels, list):
+                raise ValueError(f"picture layer {layer_i} must be a list")
+            if len(pixels) > protocol.UserPicture.POSITIONS:
+                raise ValueError(f"picture layer {layer_i} has too many pixels")
+            for pos, rgb in enumerate(pixels):
+                if not isinstance(rgb, (list, tuple)) or len(rgb) != 3:
+                    raise ValueError(
+                        f"picture layer {layer_i}[{pos}] must be [r,g,b]")
+                vals = tuple(_int_value(v, 0, 255,
+                                        f"picture {layer_i}[{pos}]")
+                             for v in rgb)
+                pictures.append((layer_i, pos, *vals))
+    global_opts = None
+    if data.get("options") is not None:
+        global_opts = _validate_options(data["options"])
+    report_rate = None
+    if data.get("report_rate") is not None:
+        report_rate = _validate_rate(data["report_rate"], "report_rate")
+    active_profile = None
+    if data.get("profile") is not None:
+        active_profile = _int_value(data["profile"], 0, 5, "profile")
+
+    _FOLLOW.stop()
     with _device() as dev:
         matrix = protocol.Matrix(dev)
         kb = protocol.Keyboard(dev)
-        for p, base_cfg, fn_cfg in profiles:
+        if active_profile is not None:
+            kb.set_profile(active_profile)
+        for p, base_cfg, fn_cfg, opts, rate in profiles:
             if base_cfg is not None:
                 current = matrix.read(p)
                 for pos, cfg in enumerate(base_cfg):
@@ -571,53 +798,30 @@ def _restore(body):
                 for pos, cfg in enumerate(fn_cfg):
                     if current[pos] != cfg:
                         matrix.set_fn_key(pos, cfg, p)
-        light = data.get("light") or {}
-        name = light.get("name")
-        if name in protocol.LED_MODES:
-            rgb = int(light.get("rgb", 0xFFFFFF)) & 0xFFFFFF
-            param = light.get("param")
-            if param is None and isinstance(light.get("option"), dict):
-                option = light["option"].get("value")
-                if option is not None:
-                    param = _light_param(name, {"option": option})
+            if opts:
+                kb.set_keyboard_option(profile=p, **opts)
+            if rate is not None:
+                kb.set_report_rate(rate, profile=p)
+        if light_plan is not None:
+            name, speed, value, param, rgb, dazzle = light_plan
             kb.set_light(
-                protocol.LED_MODES[name],
-                speed=int(light.get("speed", 0)),
-                value=int(light.get("value", 4)),
-                param=None if param is None else int(param),
-                r=(rgb >> 16) & 0xFF, g=(rgb >> 8) & 0xFF, b=rgb & 0xFF,
-                dazzle=bool(light.get("dazzle")))
-        if "debounce" in data:
-            kb.set_debounce(int(data["debounce"]))
-        if isinstance(data.get("sleep"), list) and len(data["sleep"]) == 4:
-            kb.set_sleep_time(*(int(x) for x in data["sleep"]))
-        if "battery_lp" in data:
-            kb.set_battery_lp(int(data["battery_lp"]))
-        if isinstance(data.get("pictures"), dict):
+                protocol.LED_MODES[name], speed=speed, value=value,
+                param=param, r=(rgb >> 16) & 0xFF, g=(rgb >> 8) & 0xFF,
+                b=rgb & 0xFF, dazzle=dazzle)
+        if debounce is not None:
+            kb.set_debounce(debounce)
+        if sleep is not None:
+            kb.set_sleep_time(*sleep)
+        if battery_lp is not None:
+            kb.set_battery_lp(battery_lp)
+        if pictures:
             pic = protocol.UserPicture(dev)
-            for layer, pixels in data["pictures"].items():
-                if not isinstance(pixels, list):
-                    continue
-                layer_i = int(layer)
-                if not 0 <= layer_i < protocol.UserPicture.LAYERS:
-                    continue
-                for pos, rgb in enumerate(pixels[:128]):
-                    if isinstance(rgb, (list, tuple)) and len(rgb) == 3:
-                        pic.set_pixel(layer_i, pos, *rgb)
-        if "options" in data:
-            opts = data["options"]
-            if isinstance(opts, dict):
-                kw = {k: int(bool(opts[k])) for k in (
-                    "win_key_lock", "system", "wasd_arrow_exchange",
-                    "led_off", "s_led_off", "keyboard_mode", "keyboard_lock")
-                    if k in opts}
-                if "fn_matrix" in opts:
-                    kw["fn_matrix"] = max(0, min(255, int(opts["fn_matrix"])))
-                if "power_save" in opts:
-                    kw["power_save"] = max(0, min(255, int(opts["power_save"])))
-                kb.set_keyboard_option(**kw)
-        if "report_rate" in data:
-            kb.set_report_rate(int(data["report_rate"]))
+            for layer_i, pos, r, g, b in pictures:
+                pic.set_pixel(layer_i, pos, r, g, b)
+        if global_opts:
+            kb.set_keyboard_option(**global_opts)
+        if report_rate is not None:
+            kb.set_report_rate(report_rate)
     return {"ok": True}
 
 
@@ -661,7 +865,24 @@ HANDLERS = {
 READ_HANDLERS = frozenset({"status", "matrix", "userpic", "power", "backup"})
 _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _LAN_BIND = False
+_BIND_HOSTNAME = ""
 MAX_POST_BYTES = 8 * 1024 * 1024
+
+
+def _is_ip_literal(hostname):
+    if not hostname:
+        return False
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            socket.inet_pton(family, hostname)
+            return True
+        except OSError:
+            pass
+    return False
+
+
+class _ThreadingHTTPServerV6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -679,27 +900,50 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    @staticmethod
+    def _hostname_allowed(hostname):
+        if hostname in _ALLOWED_HOSTS:
+            return True
+        if not _LAN_BIND:
+            return False
+        return _is_ip_literal(hostname) or (
+            bool(_BIND_HOSTNAME) and hostname == _BIND_HOSTNAME)
+
     def _request_allowed(self):
         """Reject cross-site browser requests (CSRF) and DNS rebinding."""
-        host = (self.headers.get("Host") or "").strip()
-        hostname = (urlsplit("//" + host).hostname or "").lower() if host else ""
-        if host and not _LAN_BIND and hostname not in _ALLOWED_HOSTS:
+        try:
+            host = (self.headers.get("Host") or "").strip()
+            hostname = ""
+            host_netloc = ""
+            if host:
+                host_parts = urlsplit("//" + host)
+                hostname = (host_parts.hostname or "").lower()
+                host_netloc = host_parts.netloc.lower()
+                if not self._hostname_allowed(hostname):
+                    return False
+            # Reject cross-site browser fetches even for read-only GETs.
+            fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if fetch_site and fetch_site not in ("same-origin", "none"):
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                if origin == "null" or not host:
+                    return False
+                origin_parts = urlsplit(origin)
+                origin_host = (origin_parts.hostname or "").lower()
+                if (origin_parts.scheme != "http"
+                        or origin_parts.netloc.lower() != host_netloc
+                        or not self._hostname_allowed(origin_host)):
+                    return False
+            return True
+        except (ValueError, TypeError):
             return False
-        origin = self.headers.get("Origin")
-        if origin is not None:
-            if origin == "null" or not host:
-                return False
-            origin_parts = urlsplit(origin)
-            origin_host = (origin_parts.hostname or "").lower()
-            if (origin_parts.scheme != "http"
-                    or not (_LAN_BIND or origin_host in _ALLOWED_HOSTS)
-                    or origin_parts.netloc.lower() != host.lower()):
-                return False
-        return True
 
     def do_GET(self):
         if not self._request_allowed():
@@ -787,6 +1031,7 @@ def _build_page():
         "__MOUSE__": keyconfig.MOUSE,
         "__COMBOS__": keyconfig.COMBOS,
         "__SPECIAL__": keyconfig.SPECIAL,
+        "__FN_SPECIALS__": keyconfig.FN_SPECIALS,
         "__LIGHT_MODES__": list(protocol.LED_MODES),
         "__LIGHT_OPTIONS__": LIGHT_OPTIONS,
         "__LIGHT_DAZZLE__": [
@@ -810,18 +1055,25 @@ def create_server(host="127.0.0.1", port=DEFAULT_PORT):
     run in a thread. Kept separate so the GTK app window can embed the same
     backend instead of spawning a browser.
     """
-    global _PAGE, _ALLOWED_HOSTS, _LAN_BIND
+    global _PAGE, _ALLOWED_HOSTS, _LAN_BIND, _BIND_HOSTNAME, _SHUTTING_DOWN
     _PAGE = _build_page()
-    if host in ("", "0.0.0.0", "::"):
-        _LAN_BIND = True
-    else:
-        _LAN_BIND = False
-        _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", host.lower()}
-    return ThreadingHTTPServer((host, port), Handler)
+    if not host:
+        host = "127.0.0.1"
+    _SHUTTING_DOWN = False
+    _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
+    _LAN_BIND = host in ("0.0.0.0", "::")
+    _BIND_HOSTNAME = "" if _LAN_BIND else host.lower()
+    if not _LAN_BIND:
+        _ALLOWED_HOSTS.add(host.lower())
+    server_cls = (_ThreadingHTTPServerV6 if ":" in host
+                  else ThreadingHTTPServer)
+    return server_cls((host, port), Handler)
 
 
 def shutdown_server(server):
     """Stop the HTTP server and release the device/follow threads."""
+    global _SHUTTING_DOWN
+    _SHUTTING_DOWN = True
     if server is not None:
         try:
             server.shutdown()

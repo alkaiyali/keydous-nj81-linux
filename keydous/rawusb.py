@@ -21,11 +21,6 @@ import ctypes
 import os
 import time
 
-# ioctl numbers (linux/usbdevice_fs.h)
-USBDEVFS_CONTROL = 0xC0185500          # _IOWR('U', 0, usbdevfs_ctrltransfer)
-USBDEVFS_DISCONNECT_CLAIM = 0x8108551B  # _IOR('U', 27, usbdevfs_disconnect_claim)
-USBDEVFS_RELEASEINTERFACE = 0x80045510  # _IOR('U', 16, unsigned int)
-
 MAXDRIVERNAME = 255
 
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -48,6 +43,17 @@ class _DisconnectClaim(ctypes.Structure):
                 ("driver", ctypes.c_char * (MAXDRIVERNAME + 1))]
 
 
+# ioctl numbers (linux/usbdevice_fs.h), sized from the structs above so the
+# request codes are correct on both 32-bit and 64-bit userspace/kernel.
+def _ioc(direction: int, nr: int, size: int) -> int:
+    return ((direction << 30) | (size << 16) | (ord("U") << 8) | nr)
+
+
+USBDEVFS_CONTROL = _ioc(0x3, 0, ctypes.sizeof(_CtrlTransfer))
+USBDEVFS_DISCONNECT_CLAIM = _ioc(0x2, 27, ctypes.sizeof(_DisconnectClaim))
+USBDEVFS_RELEASEINTERFACE = _ioc(0x2, 16, ctypes.sizeof(ctypes.c_uint))
+
+
 class UsbBusError(Exception):
     pass
 
@@ -65,7 +71,7 @@ def _find_usb_node(vid: int, pid: int) -> str:
                 p = int(f.read().strip(), 16)
         except (OSError, ValueError):
             continue
-        if v == vid and p == pid:
+        if v == vid and (pid is None or p == pid):
             try:
                 with open(os.path.join(d, "busnum")) as f:
                     bus = f.read().strip()
@@ -97,6 +103,8 @@ class RawUsbKeyboard:
 
     # -- lifecycle --------------------------------------------------------
     def open(self) -> None:
+        if self._fd >= 0:
+            return
         if self.node is None:
             self.node = _find_usb_node(self.vid, self.pid)
         try:
@@ -178,6 +186,9 @@ class RawUsbKeyboard:
         if ret < 0:
             raise UsbBusError(f"control transfer failed: errno "
                               f"{ctypes.get_errno()}")
+        if ret != wLength:
+            raise UsbBusError(
+                f"short control transfer: got {ret} of {wLength} bytes")
         return bytes(buf[:ret])
 
     def _sysfs_dir(self) -> str | None:
@@ -216,19 +227,25 @@ class RawUsbKeyboard:
         """USBDEVFS_RESET - re-enumerates the device and clears the wedge.
 
         Refuse when the node is a hub: USBDEVFS_RESET on a hub takes down
-        every device behind it (keyboards, disks, ...)."""
+        every device behind it (keyboards, disks, ...). Also refuse when the
+        device cannot be verified in sysfs (fail closed)."""
         USBDEVFS_RESET = 0x00005514
         sysfs_dir = self._sysfs_dir()
-        if sysfs_dir:
-            try:
-                with open(os.path.join(sysfs_dir, "bDeviceClass")) as fh:
-                    if int(fh.read().strip(), 16) == 0x09:   # 0x09 = hub
-                        raise UsbBusError("refusing to USB-reset a hub")
-            except UsbBusError:
-                raise
-            except (OSError, ValueError):
-                pass  # sysfs read failed; fall through to the reset
-        _libc.ioctl(self._fd, USBDEVFS_RESET)
+        if not sysfs_dir:
+            raise UsbBusError(
+                "refusing to USB-reset: cannot verify device class in sysfs")
+        try:
+            with open(os.path.join(sysfs_dir, "bDeviceClass")) as fh:
+                device_class = int(fh.read().strip(), 16)
+        except (OSError, ValueError) as exc:
+            raise UsbBusError(
+                "refusing to USB-reset: cannot read device class") from exc
+        if device_class == 0x09:                  # 0x09 = hub
+            raise UsbBusError("refusing to USB-reset a hub")
+        r = _libc.ioctl(self._fd, USBDEVFS_RESET)
+        if r < 0:
+            raise UsbBusError(
+                f"USB reset failed: errno {ctypes.get_errno()}")
         time.sleep(0.6)
         # the reset may have re-enumerated the interface; re-detach usbhid
         self._detached = False
@@ -239,7 +256,8 @@ class RawUsbKeyboard:
 
     def send_feature(self, payload: bytes) -> None:
         """SET_REPORT, feature report id 0, 64-byte payload."""
-        assert len(payload) == 64
+        if len(payload) != 64:
+            raise ValueError("feature report payload must be 64 bytes")
         self._ctrl(0x21, 0x09, 0x0300, payload, 64)
 
     def get_feature(self) -> bytes:
@@ -259,7 +277,8 @@ class RawUsbKeyboard:
             time.sleep(0.02)
             resp = self.get_feature()
             if len(resp) == 0:
-                raise UsbBusError("empty feature-report response")
+                time.sleep(0.15)
+                continue
             # The firmware echoes the command byte in the first byte of the
             # response; a shifted/garbage response means it is still
             # recovering from a previous SET.

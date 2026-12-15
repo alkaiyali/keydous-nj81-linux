@@ -16,7 +16,7 @@ import struct
 
 from . import checksum
 from .devices import (BLE_RX_UUID, BLE_SERVICE_UUID, BLE_TX_UUID, DevDesc,
-                      is_keydous_vid)
+                      is_keydous_vid, lookup)
 
 # hidraw ioctl numbers: HIDIOCSFEATURE(len) / HIDIOCGFEATURE(len) are
 # _IOC(_IOC_WRITE|_IOC_READ, 'H', nr, len) - the buffer length is encoded
@@ -56,7 +56,11 @@ class HidrawUSB:
     @staticmethod
     def enumerate(system_dir: str = "/sys/class/hidraw") -> list["HidrawUSB"]:
         found = []
-        for name in sorted(os.listdir(system_dir)):
+        try:
+            names = sorted(os.listdir(system_dir))
+        except OSError:
+            return found
+        for name in names:
             base = os.path.join(system_dir, name)
             if not os.path.isdir(base):
                 continue
@@ -67,6 +71,9 @@ class HidrawUSB:
             # The vendor table pins the feature interface: usage 2 + 0xffff.
             if not (is_keydous_vid(vid) and usage == 2
                     and usage_page == 0xFFFF):
+                continue
+            desc = lookup(pid)
+            if desc is None or desc.ble:
                 continue
             dev = DevDesc(vid, pid, usage, usage_page, itf)
             found.append(HidrawUSB(dev, f"/dev/{name}"))
@@ -130,6 +137,8 @@ class HidrawUSB:
 
     # -- open/close -------------------------------------------------------
     def open(self) -> None:
+        if self.fd >= 0:
+            return
         try:
             self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
         except PermissionError as e:
@@ -160,8 +169,12 @@ class HidrawUSB:
         buf[1:] = payload
         return fcntl.ioctl(self.fd, HIDIOCSFEATURE, buf)
 
-    def get_feature(self, length: int = 65) -> bytes:
+    def get_feature(self, length: int = FEATURE_LEN) -> bytes:
         """Read the feature report response. Returns the payload (bytes[1:])."""
+        if length != FEATURE_LEN:
+            # HIDIOCGFEATURE encodes the 65-byte size in the ioctl number;
+            # a shorter buffer would be overrun by the kernel.
+            raise ValueError(f"length must be {FEATURE_LEN}")
         buf = bytearray(length)
         buf[0] = 0                       # report id to read
         # Pass a mutable buffer so CPython mutates it in place; with an
@@ -217,8 +230,9 @@ def _hid_items(data: bytes):
 class BLE:
     """BLE transport over the Feasycom/Nordic UART Service.
 
-    Requires BlueZ + an adapter. Uses the `dbus-next` python package
-    (or `dbus`), or falls back to `bleak` if configured.
+    Requires BlueZ + an adapter. Uses the `dbus-next` python package, or
+    `bleak` when dbus-next is unavailable. The active transport used by the
+    CLI/GUI is ``ble.BLEKeyboard``; this class only exposes discovery.
     """
 
     service_uuid = BLE_SERVICE_UUID
@@ -229,8 +243,6 @@ class BLE:
         self.address = address.upper()
         self.adapter = adapter
 
-    # No hard BLE dependency here: implementation lives in the CLI where
-    # the user may pick `dbus-next` or `bleak`. See cli.py:find_ble().
     @staticmethod
     def scan(address: str, timeout: float = 15.0):
         from .ble import scan_for_keyboard

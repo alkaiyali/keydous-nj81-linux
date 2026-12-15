@@ -27,7 +27,9 @@ USB protocol** (`docs/FIRMWARE.md`).
 ### Debian / Ubuntu (APT)
 
 ```sh
-sudo install -Dm644 <(curl -sL https://alkaiyali.github.io/keydous-nj81-linux/apt-repo.asc) /etc/apt/keyrings/keydous-nj81.asc
+sudo install -d /etc/apt/keyrings
+curl -fsSL https://alkaiyali.github.io/keydous-nj81-linux/apt-repo.asc \
+  | sudo tee /etc/apt/keyrings/keydous-nj81.asc >/dev/null
 echo "deb [signed-by=/etc/apt/keyrings/keydous-nj81.asc] https://alkaiyali.github.io/keydous-nj81-linux/ stable main" \
   | sudo tee /etc/apt/sources.list.d/keydous-nj81.list
 sudo apt update && sudo apt install keydous-nj81
@@ -127,7 +129,8 @@ No pip installs for the USB path — everything uses the standard library
 
 ## How it talks to the keyboard
 
-- **USB identity**: `VID 0x3151`, `PID 0x4010/0x4011` (NJ81/NJ81S/ED),
+- **USB identity**: `VID 0x3151`, `PID 0x4010` (NJ81 wired) / `0x4011`
+  (2.4G dongle) / `0x4015` (NJ81S) / `0x4018` (NJ81-ED),
   usage page `0xFFFF`, usage `2`, interface 2, **65-byte feature reports**
   (report-id 0 + 64 payload bytes).
 - **Command layer** (`byte[0]` of the 64-byte report):

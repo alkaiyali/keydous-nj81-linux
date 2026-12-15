@@ -99,6 +99,60 @@ def test_light_dazzle_preserves_option():
     dev = _FakeDev()
     protocol.Keyboard(dev).set_light(4, param=0x27, dazzle=False)
     assert dev.sent[0][4] == 0x27
+    dev = _FakeDev()
+    protocol.Keyboard(dev).set_light(2, speed=100, value=99)
+    assert dev.sent[0][2] == 0 and dev.sent[0][3] == 4
+
+
+def test_cli_validation_before_open():
+    import argparse
+    import contextlib
+    import io
+    from keydous import cli
+
+    def quiet(fn, ns):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return fn(ns)
+
+    ns = argparse.Namespace(set=["breath"], speed=9, value=4, param=None,
+                            rgb=None, dazzle=False)
+    assert quiet(cli.cmd_light, ns) == 1
+    ns = argparse.Namespace(raw_cmd=131, data="00" * 7, scheme=0)
+    assert quiet(cli.cmd_raw, ns) == 1
+    ns = argparse.Namespace(raw_cmd=300, data="00", scheme=0)
+    assert quiet(cli.cmd_raw, ns) == 1
+    ns = argparse.Namespace(set=["win_key_lock=2"])
+    assert quiet(cli.cmd_option, ns) == 1
+
+
+def test_macro_write_frame_layout():
+    dev = _FakeDev()
+    events = [{"hid": 4, "up": False, "delay": 0},
+              {"hid": 4, "up": True, "delay": 0}]
+    payload = protocol.Macro.encode(events, repeat=1)
+    protocol.Macro(dev).write(3, events, repeat=1)
+    frame = dev.sent[0]
+    assert len(frame) == 64
+    assert frame[0] == protocol.Cmd.SET_MACRO
+    assert frame[1] == 3 and frame[2] == 0 and frame[3] == 1 and frame[4] == 0
+    assert frame[7] == (0xFF - (sum(frame[0:7]) & 0xFF)) & 0xFF
+    assert frame[8:8 + len(payload)] == payload
+    assert protocol.Macro.decode(b"") == {"repeat": 0, "events": []}
+
+
+def test_names_have_no_literal_escapes():
+    import json
+    root = os.path.join(os.path.dirname(__file__), "..", "keydous")
+    names = json.load(open(os.path.join(root, "hid_key_names.json"),
+                           encoding="utf-8"))
+    layout = json.load(open(os.path.join(root, "nj81_layout.json"),
+                            encoding="utf-8"))
+    for value in names.values():
+        assert "\\n" not in value
+    for key in layout:
+        assert "\\n" not in key["keyName"]
+        assert key["keyName"] != "\\\\"
 
 
 def test_monitor_node_wpctl_fallback():

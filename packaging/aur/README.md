@@ -33,7 +33,7 @@ namcap PKGBUILD      # optional: packaging lints
    cd keydous-nj81
    cp <this-dir>/PKGBUILD <this-dir>/.SRCINFO .
    git add PKGBUILD .SRCINFO
-   git commit -m "keydous-nj81 1.0.0-1"
+   git commit -m "keydous-nj81 1.1.0-1"
    git push origin master
    ```
 

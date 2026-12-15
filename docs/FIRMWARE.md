@@ -295,7 +295,7 @@ byte 8  BIT8 checksum - REQUIRED: without it the device shows the
 
 Param byte semantics (verified on NJ81 fw 0x0513):
 - low nibble 0-5: device substitutes preset color COMMONCOLOR[n]
-  (0=red, 1=green, 2=blue, 3=orange, 4=magenta, 5=yellow, 6=white)
+  (0=red, 1=green, 2=blue, 3=orange, 4=magenta, 5=yellow)
   and IGNORES the sent RGB - this caused the "tinted keys" behavior.
 - low nibble 6 (DAZZLE, vendor "炫彩"): exact RGB ignored, the effect
   cycles colors automatically; shown on readback as `dazzle`.
@@ -362,7 +362,8 @@ abort the request entirely).
 app (class `yc500_nj81`, same command numbering as this board): read
 `GET_MACRO (0x8B)`, `byte[1]`=index, `byte[2]`=chunk 0..3 → 256 B of
 events; write `SET_MACRO (0x0B)` with an 8-byte header
-`[0x0B, index, 0, 1, chunk, 0, 0, ...]` + 56 B of event data in 5 chunks.
+`[0x0B, index, 0, 1, chunk, 0, 0, BIT7-checksum]` followed by 56 B of event
+data at bytes 8..63 (at most 5 chunks; 256-byte payload storage).
 Event format is the vendor `buffToMacroEvents` stream: u16LE repeat
 count, then 2-byte events `[hid, flags]` (flags bit7 = up, low7 =
 delay ms, or a 2-byte u16LE delay when low7 is 0). A key bind is
@@ -428,8 +429,8 @@ dangle_dev_type)`. This driver collapses the daemon into the client.
   the writes out (>= 0.5 s) and the transport's USB-reset recovery
   clears the wedge.
 * Fn-layer reads can occasionally return inconsistent values for one
-  read (observed type byte flipping on a factory board); re-read to
-  confirm before writing.
+  read (observed type byte flipping on a factory board); re-read if a read
+  looks inconsistent before relying on it for an overwrite.
 * `GET_FN_SIMPLE (0x95)` is not a valid Fn read - it returns garbage.
 * `SET_PROFILE` requires the **BIT7** checksum; with NONE the write is
   silently ignored and the device stays on its current profile. With BIT7

@@ -2,14 +2,15 @@
 # Contributor: YappLeCunt <yapplecunt@users.noreply.github.com>
 
 pkgname=keydous-nj81
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Open-source Linux driver and web GUI for the Keydous NJ81 keyboard - key mapping, RGB lighting, screen upload, profiles, music/screen follow"
 arch=('any')
 url="https://github.com/alkaiyali/keydous-nj81-linux"
 license=('MIT')
 depends=('python' 'python-gobject' 'webkit2gtk-4.1')
-optdepends=('python-dbus-next: Bluetooth battery reading')
+optdepends=('python-dbus-next: Bluetooth support (BlueZ D-Bus)'
+            'python-bleak: Bluetooth support (alternative backend)')
 makedepends=('git')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/alkaiyali/keydous-nj81-linux/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('a351a42eafed67e3b0a0b3baa873ce2d2963093875a16a885b1e3a39abd554d6')
@@ -25,9 +26,12 @@ package() {
              "$pkgdir/usr/share/icons/hicolor/64x64/apps" \
              "$pkgdir/usr/share/icons/hicolor/48x48/apps" \
              "$pkgdir/usr/share/icons/hicolor/32x32/apps" \
+             "$pkgdir/usr/share/licenses/keydous-nj81" \
              "$pkgdir/usr/lib/udev/rules.d"
 
   cp -r keydous keydous-driver docs icons "$pkgdir/usr/lib/keydous-nj81/"
+  find "$pkgdir/usr/lib/keydous-nj81" -type d -name __pycache__ -prune -exec rm -rf {} +
+  find "$pkgdir/usr/lib/keydous-nj81" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
   chmod +x "$pkgdir/usr/lib/keydous-nj81/keydous-driver"
 
   cat > "$pkgdir/usr/bin/keydous-nj81" <<'EOF'
@@ -58,10 +62,11 @@ StartupNotify=true
 StartupWMClass=keydousnj81
 EOF
 
-  install -m644 icons/keydous-nj81.png     "$pkgdir/usr/share/icons/hicolor/128x128/apps/keydous-nj81.png"
+  install -m644 icons/keydous-nj81-128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/keydous-nj81.png"
   install -m644 icons/keydous-nj81-64.png  "$pkgdir/usr/share/icons/hicolor/64x64/apps/keydous-nj81.png"
   install -m644 icons/keydous-nj81-48.png  "$pkgdir/usr/share/icons/hicolor/48x48/apps/keydous-nj81.png"
   install -m644 icons/keydous-nj81-32.png  "$pkgdir/usr/share/icons/hicolor/32x32/apps/keydous-nj81.png"
   install -m644 udev/50-keydous.rules      "$pkgdir/usr/lib/udev/rules.d/50-keydous.rules"
   install -m644 README.md                  "$pkgdir/usr/share/doc/keydous-nj81/README.md"
+  install -m644 LICENSE                    "$pkgdir/usr/share/licenses/keydous-nj81/LICENSE"
 }

@@ -70,11 +70,14 @@ def _reg(desc: DevDesc) -> DevDesc:
 # --- NJ81 family (YC500 generation) ---------------------------------------
 _reg(_d(0x4010, "yc500_nj81", "NJ81"))                    # wired personality
 _reg(_d(0x4011, "yc500_nj81", "NJ81", dongle=True))       # 2.4G dongle
-_reg(_d(0x4015, "yc500_nj81s", "NJ81S", dongle=True))     # SOC gen shares 0x4015
+_reg(_d(0x4015, "yc500_nj81s", "NJ81S"))                  # SOC generation
 _reg(_d(0x4018, "yc500_nj81_ed", "NJ81-ED"))              # k433p / k84-single share it
 
 # --- other Keydous keyboards on VID 0x3151 ---------------------------------
-_reg(_d(0x4007, "yc400_nj80", "NJ80/NJ68 (YC400)", dongle=True))
+_reg(_d(0x4002, "yzw", "YZW series"))
+_reg(_d(0x4003, "yzw", "YC200/300", dongle=True))
+_reg(_d(0x4007, "yc400_nj80", "NJ80/NJ68 (YC400)"))
+_reg(_d(0x4017, "soc_dongle", "SOC dongle", dongle=True))
 _reg(_d(0x401e, "yc3016a_lj_fd98t", "FD98T"))
 _reg(_d(0x4021, "yc3016a_hf_k1", "HF-K1 / FD98T (SOC)", dongle=True))
 _reg(_d(0x4022, "yc3016a_hf_k1", "HF-K1 (SOC)", dongle=True))

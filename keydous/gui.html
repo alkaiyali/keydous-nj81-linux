@@ -207,7 +207,7 @@ input[type="color"] { width: 43px; height: 36px; border: 1px solid var(--line); 
 .key {
   position: absolute; border: 1px solid var(--key-border); border-radius: 7px;
   background: linear-gradient(145deg, var(--key-a), var(--key-b)); color: var(--key-ink);
-  display: flex; align-items: center; justify-content: center; text-align: center;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
   padding: 3px; cursor: pointer; user-select: none; overflow: hidden;
   font-size: 11px; font-weight: 600; line-height: 1.1; white-space: nowrap;
   transition: border-color .12s, background .12s, transform .12s;
@@ -394,8 +394,8 @@ input[type="file"] { max-width: 100%; color: var(--muted); font-size: 12px; }
       <div class="form-grid">
         <div class="card">
           <div class="form-row" style="margin-bottom:18px"><label class="field" style="flex:1">Effect<select id="lightMode"></select></label><label class="field" id="lightOptionWrap" style="flex:1">Option<select id="lightOption"></select></label></div>
-          <div class="range-line"><span>Speed</span><input id="lightSpeed" type="range" min="0" max="4" step="1" value="0"><output id="lightSpeedOut">0</output></div>
-          <div class="muted small" style="margin:3px 0 15px 115px">0 is fastest, 4 is slowest</div>
+          <div class="range-line"><span>Speed</span><input id="lightSpeed" type="range" min="0" max="4" step="1" value="2"><output id="lightSpeedOut">2</output></div>
+          <div class="muted small" style="margin:3px 0 15px 115px">0 is slowest, 4 is fastest</div>
           <div class="range-line"><span>Effect level</span><input id="lightValue" type="range" min="0" max="4" step="1" value="4"><output id="lightValueOut">4</output></div>
           <div class="form-row" style="margin-top:20px"><label class="field">Color<input type="color" id="lightColor" value="#ffffff"></label><span class="swatches" id="lightPresets"></span><label class="field" id="lightDazzleWrap" style="flex:1;display:flex;align-items:center;gap:8px">Dazzle (color cycle)<input type="checkbox" id="lightDazzle"></label></div>
           <div class="muted small" style="margin-top:8px">Exact RGB is used for color-capable modes. Dazzle makes the effect cycle colors on its own (vendor "炫彩").</div>
@@ -450,8 +450,8 @@ input[type="file"] { max-width: 100%; color: var(--muted); font-size: 12px; }
           <div class="metric-label">Power</div>
           <div class="form-row" style="margin:15px 0 10px"><label class="field">Debounce (ms)<input type="number" id="pwDebounce" min="0" max="100" value="1"></label><label class="field">Low-battery warn (%)<input type="number" id="pwBatteryLp" min="0" max="100" value="20"></label></div>
           <div class="metric-label" style="margin-top:6px">Sleep timers (minutes; 0 = never)</div>
-          <div class="form-row" style="margin:12px 0 6px"><label class="field">BT light sleep<input type="number" id="pwSleepBt" min="0" max="60" value="0"></label><label class="field">2.4G light sleep<input type="number" id="pwSleep24" min="0" max="60" value="0"></label></div>
-          <div class="form-row" style="margin-bottom:6px"><label class="field">BT deep sleep<input type="number" id="pwDeepBt" min="0" max="60" value="0"></label><label class="field">2.4G deep sleep<input type="number" id="pwDeep24" min="0" max="60" value="0"></label></div>
+          <div class="form-row" style="margin:12px 0 6px"><label class="field">BT light sleep<input type="number" id="pwSleepBt" min="0" max="65535" value="120"></label><label class="field">2.4G light sleep<input type="number" id="pwSleep24" min="0" max="65535" value="120"></label></div>
+          <div class="form-row" style="margin-bottom:6px"><label class="field">BT deep sleep<input type="number" id="pwDeepBt" min="0" max="65535" value="1680"></label><label class="field">2.4G deep sleep<input type="number" id="pwDeep24" min="0" max="65535" value="1680"></label></div>
           <div class="toolbar"><button class="btn primary" id="applyPower">Apply power settings</button><button class="btn ghost" id="readPower">Read current</button><span class="status-line" id="powerMessage"></span></div>
         </div>
         <div class="card">
@@ -492,6 +492,7 @@ const MEDIA = __MEDIA__;
 const MOUSE = __MOUSE__;
 const COMBOS = __COMBOS__;
 const SPECIAL = __SPECIAL__;
+const FN_SPECIALS = __FN_SPECIALS__;
 const LIGHT_MODES = __LIGHT_MODES__;
 const LIGHT_OPTIONS = __LIGHT_OPTIONS__;
 const LIGHT_DAZZLE = __LIGHT_DAZZLE__;
@@ -508,8 +509,20 @@ let profileBusy = false;
 let pickerTab = "keys";
 let pictureImage = null;
 let picturePixels = [];
+let pictureObjectUrl = null;
 let screenImage = null;
+let screenObjectUrl = null;
 let toastTimer = null;
+let matrixReq = 0;
+let loadedProfile = null;
+let profileSelDirty = false;
+let overviewLightDirty = false;
+let lightUserEdited = false;
+let rateDirty = false;
+let lightBoardWidth = 653;
+let followError = null;
+let followRunning = false;
+let followKind = null;
 
 const $ = id => document.getElementById(id);
 const esc = text => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -589,8 +602,14 @@ function updateStatus(state) {
   $("metricEffect").textContent = state.light.name === "unknown" ? "Unknown" : modeTitle(state.light.name);
   $("metricEffectNote").textContent = "RGB #" + state.light.rgb.toString(16).padStart(6, "0");
   $("overviewMessage").textContent = "Profile " + state.profile + " is active.";
-  $("reportRate").value = String(state.report_rate);
-  syncProfileSelects(state.profile);
+  if (!rateDirty) $("reportRate").value = String(state.report_rate);
+  const prevProfile = profile;
+  if (!profileBusy) syncProfileSelects(state.profile);
+  if (!profileBusy && prevProfile !== state.profile &&
+      document.getElementById("view-mapping").classList.contains("active")) {
+    current = null;
+    loadMatrix();
+  }
   // OSD: notice when the hardware picture layer or screen state changed.
   if (state.light) {
     if (state.light.name === "user_picture") {
@@ -612,20 +631,25 @@ function updateStatus(state) {
     }
   }
   document.querySelectorAll("[data-option]").forEach(node => {
+    if (node.dataset.pending === "1") return;
     node.checked = !!state.options[node.dataset.option];
   });
   loadLightControls(state.light);
-  if ($("overviewLightMode") && state.light && LIGHT_MODES.includes(state.light.name) && Date.now() - lightDirtyAt >= 6000) {
+  if ($("overviewLightMode") && state.light && LIGHT_MODES.includes(state.light.name) && !overviewLightDirty) {
     $("overviewLightMode").value = state.light.name;
   }
   if ($("screenPill")) {
-    $("screenPill").textContent = state.screen === true ? "Screen: ready (160x80 RGB565)" : "Screen: use Fn+Right Ctrl to open";
-    $("screenPill").style.borderColor = state.screen === true ? "var(--good)" : "";
+    const screenState = state.screen;
+    $("screenPill").textContent = screenState === true
+      ? "Screen: ready (160x80 RGB565)"
+      : (screenState === false ? "Screen: unavailable"
+         : "Screen: not probed yet (Fn+Right Ctrl to open)");
+    $("screenPill").style.borderColor = screenState === true ? "var(--good)" : "";
   }
   if (state.follow) {
     followRunning = !!state.follow.running;
     followKind = state.follow.kind;
-    if (state.follow.error) setMessage("followMessage", "Follow error: " + state.follow.error, true);
+    followError = state.follow.error || null;
     updateFollowStatus();
   }
   setPictureCanvas();
@@ -669,14 +693,14 @@ function buildKeyboard() {
 
 function decodeCfg(cfg) {
   if (!cfg) return "";
-  if ((cfg[0] === 0 && cfg[1] === 0 && (cfg[2] === 0 || cfg[2] === 1)) || !cfg.some(Boolean)) return "Disabled";
+  if ((cfg[0] === 0 && cfg[1] === 0 && ((cfg[2] === 0 && cfg[3] === 0) || (cfg[2] === 1 && cfg[3] === 0))) || !cfg.some(Boolean)) return "Disabled";
   if (cfg[0] === 0) {
     const parts = [];
     if (cfg[1] >= 224 && cfg[1] <= 227) parts.push(keyName(cfg[1]));
     [cfg[2], cfg[3]].forEach(code => { if (code) parts.push(keyName(code)); });
     return parts.join(" + ") || "Empty";
   }
-  const tables = [MEDIA, MOUSE, COMBOS, SPECIAL];
+  const tables = [MEDIA, MOUSE, COMBOS, SPECIAL, FN_SPECIALS];
   for (const table of tables) for (const [label, value] of Object.entries(table)) {
     if (JSON.stringify(value) === JSON.stringify(cfg)) return label;
   }
@@ -701,13 +725,21 @@ function refreshKeyboard() {
 }
 
 async function loadMatrix() {
+  const req = ++matrixReq;
+  const reqFn = fnLayer;
+  const reqProfile = profile;
   try {
-    const data = await api("/api/matrix?fn=" + (fnLayer ? "1" : "0") + "&profile=" + profile);
+    const data = await api("/api/matrix?fn=" + (reqFn ? "1" : "0") + "&profile=" + reqProfile);
+    // Ignore stale responses if the layer/profile changed while waiting.
+    if (req !== matrixReq || reqFn !== fnLayer || reqProfile !== profile) return;
     matrix = data.entries;
+    loadedProfile = reqProfile;
     reservedKeys = new Set(data.reserved || []);
     refreshKeyboard();
     if (current) selectKey(LAYOUT.find(key => POSMAP[key.value] === current.position) || LAYOUT[0], true);
-  } catch (error) { setMessage("mappingMessage", error.message, true); }
+  } catch (error) {
+    if (req === matrixReq) setMessage("mappingMessage", error.message, true);
+  }
 }
 
 function selectKey(key, keepPicker = false) {
@@ -817,20 +849,32 @@ function populateLightModes() {
   $("lightMode").innerHTML = options;
   $("overviewLightMode").innerHTML = options;
 }
+const isFollowMode = mode => mode === "music_follow2" || mode === "music_follow3" || mode === "screen_color";
+
+function buildLightBody() {
+  const mode = $("lightMode").value;
+  const body = {mode, speed:Number($("lightSpeed").value), value:Number($("lightValue").value), rgb:parseInt($("lightColor").value.slice(1), 16)};
+  if ((LIGHT_OPTIONS[mode] || []).length) body.option = Number($("lightOption").value);
+  if (LIGHT_DAZZLE.includes(mode)) body.dazzle = $("lightDazzle").checked;
+  return body;
+}
+
 function updateLightOption() {
   const mode = $("lightMode").value;
   const options = LIGHT_OPTIONS[mode] || [];
   $("lightOptionWrap").style.display = options.length ? "grid" : "none";
   $("lightOption").innerHTML = options.map(item => "<option value=\"" + item.value + "\">" + item.label + "</option>").join("");
   $("lightDazzleWrap").style.display = LIGHT_DAZZLE.includes(mode) ? "flex" : "none";
-  const followMode = mode === "music_follow2" || mode === "music_follow3" || mode === "screen_color";
-  $("followRow").style.display = followMode ? "flex" : "none";
+  $("followRow").style.display = (isFollowMode(mode) || followRunning) ? "flex" : "none";
   updateFollowStatus();
   updateLightPreview();
   refreshPictureLayer();
 }
 
 const pictureLayerCache = {};
+function invalidatePictureCache() {
+  Object.keys(pictureLayerCache).forEach(key => delete pictureLayerCache[key]);
+}
 async function refreshPictureLayer() {
   const mode = $("lightMode").value;
   if (mode !== "user_picture") return;
@@ -843,19 +887,34 @@ async function refreshPictureLayer() {
   } catch (error) { /* keep the generic preview as fallback */ }
 }
 
-let followRunning = false;
-let followKind = null;
 function updateFollowStatus() {
   if (!$("followStart")) return;
   const mode = $("lightMode").value;
-  const followMode = mode === "music_follow2" || mode === "music_follow3" || mode === "screen_color";
-  const active = followMode && followRunning;
+  const followMode = isFollowMode(mode);
+  $("followRow").style.display = (followMode || followRunning) ? "flex" : "none";
   $("followStart").style.display = followMode ? "" : "none";
-  $("followStop").style.display = active ? "" : "none";
-  if (!followMode) return;
-  $("followMessage").textContent = active
-    ? (followKind === "screen" ? "Following screen color. Select a new mode to stop." : "Following audio. Select a new mode to stop.")
-    : (followKind === "music" ? "Set to music_follow2 or music_follow3, then Apply." : "Set to screen_color, then Apply.");
+  $("followStop").style.display = followRunning ? "" : "none";
+  const msg = $("followMessage");
+  if (followError) {
+    msg.textContent = "Follow error: " + followError;
+    msg.classList.add("error");
+    return;
+  }
+  msg.classList.remove("error");
+  if (!followMode) {
+    msg.textContent = followRunning ? "A follow stream is still running. Stop it or apply a non-follow effect." : "";
+    return;
+  }
+  if (followRunning) {
+    const runningFor = followKind === "screen" ? "screen color" : "audio";
+    if (followKind === followKindFor(mode)) {
+      msg.textContent = "Following " + runningFor + ". Click Stop follow to stop.";
+    } else {
+      msg.textContent = "Following " + runningFor + " while " + modeTitle(mode) + " is selected - Stop follow, then Start follow to switch.";
+    }
+  } else {
+    msg.textContent = "Click Start follow to apply " + modeTitle(mode) + " and start the stream.";
+  }
 }
 
 function followKindFor(mode) {
@@ -864,85 +923,120 @@ function followKindFor(mode) {
 
 $("followStart").onclick = async () => {
   const mode = $("lightMode").value;
+  if (!isFollowMode(mode)) { setMessage("followMessage", "Select a follow mode first", true); return; }
   try {
-    await jsonPost("/api/follow", {action: "start", kind: followKindFor(mode)});
+    const data = await jsonPost("/api/light", buildLightBody());
+    lightUserEdited = false; lastLightSig = null;
+    loadLightControls(data.light, true);
+    const kind = followKindFor(mode);
+    await jsonPost("/api/follow", {action: "start", kind});
     followRunning = true;
-    followKind = followKindFor(mode);
+    followKind = kind;
+    followError = null;
     updateFollowStatus();
-  } catch (error) { setMessage("followMessage", error.message, true); showToast(error.message, true); }
+    showToast("Following " + (kind === "screen" ? "screen color" : "audio"));
+  } catch (error) {
+    followError = error.message;
+    updateFollowStatus();
+    showToast(error.message, true);
+  }
 };
 $("followStop").onclick = async () => {
   try {
     await jsonPost("/api/follow", {action: "stop"});
     followRunning = false;
     followKind = null;
-    updateFollowStatus();
-  } catch (error) { setMessage("followMessage", error.message, true); }
+    followError = null;
+  } catch (error) {
+    followError = error.message;
+  }
+  updateFollowStatus();
 };
-let lightDirtyAt = 0;
 let lastLightSig = null;
 function lightSig(light) {
   return JSON.stringify([light.name, light.option && light.option.value,
     light.speed, light.value, light.rgb, !!light.dazzle, light.param]);
 }
 function updateLightPreview() {
-  lightDirtyAt = Date.now();
   const mode = $("lightMode").value;
   const option = $("lightOption").selectedOptions[0];
   const color = $("lightColor").value;
   previewColor = color;
-  $("lightPreviewName").textContent = modeTitle(mode);
+  $("lightPreviewName").textContent = LIGHT_MODES.includes(mode) ? modeTitle(mode) : "Unknown effect";
   $("lightPreviewDetail").textContent = "speed " + $("lightSpeed").value + " / level " + $("lightValue").value + (option ? " / " + option.textContent : "") + ($("lightDazzle").checked ? " / Dazzle" : "");
   $("effectSwatch").style.background = color;
   $("effectSwatch").style.boxShadow = "0 0 28px " + color + "55";
   $("lightSpeedOut").textContent = $("lightSpeed").value;
   $("lightValueOut").textContent = $("lightValue").value;
 }
-function loadLightControls(light) {
+function markLightEdited() {
+  lightUserEdited = true;
+  updateLightPreview();
+}
+function loadLightControls(light, force = false) {
   if (!light) return;
   // Dedupe: the 5s status poll must not rewrite controls that already
-  // match, and must never clobber a selection the user is making.
+  // match, and must never clobber unsaved user edits.
   const sig = lightSig(light);
-  if (sig === lastLightSig) return;
-  if (Date.now() - lightDirtyAt < 6000) return;
-  $("lightMode").value = light.name;
+  if (!force && sig === lastLightSig) return;
+  if (!force && lightUserEdited) return;
+  const known = LIGHT_MODES.includes(light.name);
+  if (known) {
+    $("lightMode").value = light.name;
+  } else {
+    let opt = $("lightMode").querySelector('option[value="__unknown"]');
+    if (!opt) {
+      opt = document.createElement("option");
+      opt.value = "__unknown";
+      $("lightMode").appendChild(opt);
+    }
+    opt.textContent = "Unknown (mode " + light.mode + ")";
+    $("lightMode").value = "__unknown";
+  }
   updateLightOption();
   if (light.option) $("lightOption").value = String(light.option.value);
+  refreshPictureLayer();
   $("lightSpeed").value = String(light.speed);
   $("lightValue").value = String(light.value);
   $("lightColor").value = "#" + light.rgb.toString(16).padStart(6, "0");
   $("lightDazzle").checked = !!light.dazzle;
-  $("lightReadback").textContent = modeTitle(light.name) + " / param " + light.param + (light.dazzle ? " / Dazzle" : "");
+  $("lightReadback").textContent = (known ? modeTitle(light.name) : "Unknown mode " + light.mode) + " / param " + light.param + (light.dazzle ? " / Dazzle" : "");
   lastLightSig = sig;
-  lightDirtyAt = 0;
   updateLightPreview();
 }
-$("lightMode").onchange = updateLightOption;
-$("lightSpeed").oninput = updateLightPreview;
-$("lightValue").oninput = updateLightPreview;
-$("lightColor").oninput = updateLightPreview;
-$("lightOption").onchange = () => { refreshPictureLayer(); updateLightPreview(); };
-$("readLight").onclick = loadStatus;
+$("lightMode").onchange = () => { lightUserEdited = true; updateLightOption(); };
+$("lightSpeed").oninput = markLightEdited;
+$("lightValue").oninput = markLightEdited;
+$("lightColor").oninput = markLightEdited;
+$("lightOption").onchange = () => { lightUserEdited = true; refreshPictureLayer(); updateLightPreview(); };
+$("lightDazzle").onchange = markLightEdited;
+$("overviewLightMode").onchange = () => { overviewLightDirty = true; };
+$("readLight").onclick = async () => { lightUserEdited = false; lastLightSig = null; await loadStatus(); };
 $("overviewLightApply").onclick = async () => {
   const mode = $("overviewLightMode").value;
   const rgb = parseInt($("overviewLightColor").value.slice(1), 16);
   try {
     await jsonPost("/api/light", {mode, speed:0, value:4, rgb});
+    overviewLightDirty = false; lightUserEdited = false; lastLightSig = null;
     setMessage("overviewLightMessage", "Light mode applied."); showToast("Light mode updated"); await loadStatus();
   } catch (error) { setMessage("overviewLightMessage", error.message, true); }
 };
 $("applyLight").onclick = async () => {
   const mode = $("lightMode").value;
-  const body = {mode, speed:Number($("lightSpeed").value), value:Number($("lightValue").value), rgb:parseInt($("lightColor").value.slice(1), 16)};
-  if ((LIGHT_OPTIONS[mode] || []).length) body.option = Number($("lightOption").value);
-  if (LIGHT_DAZZLE.includes(mode)) body.dazzle = $("lightDazzle").checked;
+  if (!LIGHT_MODES.includes(mode)) { setMessage("lightMessage", "Choose a valid effect first", true); return; }
   try {
-    const data = await jsonPost("/api/light", body);
-    lightDirtyAt = 0; lastLightSig = null;
-    loadLightControls(data.light); setMessage("lightMessage", "Effect applied."); showToast("Lighting updated");
+    const data = await jsonPost("/api/light", buildLightBody());
+    lightUserEdited = false; lastLightSig = null;
+    loadLightControls(data.light, true);
+    if (!isFollowMode(mode)) {
+      followRunning = false; followKind = null; followError = null;
+      updateFollowStatus();
+    } else {
+      await loadStatus();
+    }
+    setMessage("lightMessage", "Effect applied."); showToast("Lighting updated");
   } catch (error) { setMessage("lightMessage", error.message, true); showToast(error.message, true); }
 };
-$("lightDazzle").onchange = updateLightPreview;
 
 // ---- live effect preview ------------------------------------------------
 let previewColor = "#ffffff";
@@ -981,12 +1075,14 @@ function buildLightStage() {
   }
   stage.style.width = (b.width * PREVIEW_SCALE) + "px";
   stage.style.height = (b.height * PREVIEW_SCALE) + "px";
+  lightBoardWidth = b.width;
   const cx = b.width / 2, cy = b.height / 2;
+  const rowYs = [...new Set(lightKeys.map(k => Math.round(k.y)))].sort((a, b) => a - b);
+  lightKeys.forEach(k => { k.row = rowYs.indexOf(Math.round(k.y)); });
   const byRow = [...lightKeys].sort((a, b) => (a.y - b.y) || (a.x - b.x));
   lightKeys.forEach((k, i) => {
-    const rowKey = Math.round(k.y / 21);
     let order = byRow.findIndex(e => e === k);
-    if (rowKey % 2 === 1) order = lightKeys.length - 1 - order;
+    if (k.row % 2 === 1) order = lightKeys.length - 1 - order;
     k.z = order;
   });
   lightKeys.forEach(k => { k.d = Math.hypot(k.x - cx, k.y - cy); k.a = Math.atan2(k.y - cy, k.x - cx); });
@@ -999,7 +1095,7 @@ function previewColors(t) {
   const level = Number($("lightValue").value);
   const dazzle = $("lightDazzle").checked && LIGHT_DAZZLE.includes(mode);
   const base = hexRgb(previewColor);
-  const vel = 1 + (4 - speed) * 1.9;
+  const vel = 1 + speed * 1.9;
   const lum = 0.22 + 0.78 * (level / 4);
   const maxD = Math.max(...lightKeys.map(k => k.d));
   const colors = new Array(lightKeys.length);
@@ -1011,7 +1107,8 @@ function previewColors(t) {
       case "breath": c = scaleC(base, 0.55 + 0.45 * Math.sin(t * 2.4 * vel)); break;
       case "neon": c = scaleC(base, 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 1.6 * vel + k.x * 0.12))); break;
       case "wave": {
-        const phase = (opt === 0 ? -k.x : opt === 16 ? k.x : opt === 32 ? k.y : -k.y) + t * 46 * vel;
+        const spatial = opt === 0 ? -k.x : opt === 16 ? k.x : opt === 32 ? -k.y : k.y;
+        const phase = spatial + t * 46 * vel;
         c = scaleC(base, 0.5 + 0.5 * Math.sin(phase * 0.085));
         break;
       }
@@ -1046,12 +1143,13 @@ function previewColors(t) {
         c = scaleC(base, 0.35 + 0.65 * ring * ring); break;
       }
       case "line_wave": {
-        const line = (t * 62 * vel) % 240;
+        const raw = (t * 62 * vel) % lightBoardWidth;
+        const line = opt === 16 ? lightBoardWidth - raw : raw;
         const dist = Math.abs(k.x - line);
         c = scaleC(base, Math.max(0, 1 - dist / 46)); break;
       }
       case "laser": {
-        const line = (t * 88 * vel) % 240;
+        const line = (t * 88 * vel) % lightBoardWidth;
         c = scaleC(base, Math.max(0, 1 - Math.abs(k.x - line) / 30)); break;
       }
       case "circle_wave": {
@@ -1119,7 +1217,7 @@ new IntersectionObserver(entries => {
 LIGHT_PRESETS.forEach(preset => {
   const sw = document.createElement("button");
   sw.className = "swatch"; sw.title = preset.label; sw.style.background = preset.hex;
-  sw.onclick = () => { $("lightColor").value = preset.hex; updateLightPreview(); };
+  sw.onclick = () => { $("lightColor").value = preset.hex; markLightEdited(); };
   $("lightPresets").appendChild(sw);
 });
 
@@ -1143,7 +1241,8 @@ function drawPicture() {
   const stageBg = getComputedStyle(document.body).getPropertyValue("--stage-bg").trim() || "#111719";
   ctx.fillStyle = stageBg; ctx.fillRect(0, 0, canvas.width, canvas.height);
   if (pictureImage) {
-    const fit = Math.min(boardWidth / pictureImage.width, boardHeight / pictureImage.height);
+    // cover: fill the board area, cropping overflow (no background margins)
+    const fit = Math.max(boardWidth / pictureImage.width, boardHeight / pictureImage.height);
     const iw = pictureImage.width * fit, ih = pictureImage.height * fit;
     ctx.drawImage(pictureImage, ox + (boardWidth - iw) / 2, oy + (boardHeight - ih) / 2, iw, ih);
   }
@@ -1158,7 +1257,9 @@ function drawPicture() {
     const rgb = {position, r:sample[0], g:sample[1], b:sample[2]}; picturePixels.push(rgb);
     ctx.fillStyle = "rgba(" + sample[0] + "," + sample[1] + "," + sample[2] + ",.88)";
     ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.roundRect(x, y, w, h, 4); ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, 4); else ctx.rect(x, y, w, h);
+    ctx.fill(); ctx.stroke();
     ctx.fillStyle = "rgba(0,0,0,.62)"; ctx.font = Math.max(7, Math.min(11, h / 3)) + "px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText(key.keyName, x + w / 2, y + h / 2);
   });
@@ -1172,9 +1273,13 @@ $("pictureZoom").oninput = () => {
 };
 $("pictureFile").onchange = event => {
   const file = event.target.files[0]; if (!file) return;
-  const image = new Image(); image.onload = () => { pictureImage = image; drawPicture(); setMessage("pictureMessage", "Preview ready. Upload when the sampling looks right."); };
-  image.onerror = () => setMessage("pictureMessage", "Could not decode that image.", true);
-  image.src = URL.createObjectURL(file);
+  if (pictureObjectUrl) URL.revokeObjectURL(pictureObjectUrl);
+  pictureObjectUrl = URL.createObjectURL(file);
+  const image = new Image();
+  image.onload = () => { pictureImage = image; drawPicture(); setMessage("pictureMessage", "Preview ready. Upload when the sampling looks right."); };
+  image.onerror = () => { pictureImage = null; picturePixels = []; drawPicture(); setMessage("pictureMessage", "Could not decode that image.", true); };
+  image.src = pictureObjectUrl;
+  event.target.value = "";
 };
 $("pictureLayer").onchange = () => drawPicture();
 $("applyPicture").onclick = async () => {
@@ -1182,7 +1287,7 @@ $("applyPicture").onclick = async () => {
   const button = $("applyPicture"); button.disabled = true; setMessage("pictureMessage", "Writing " + picturePixels.length + " key colors...");
   try {
     const data = await jsonPost("/api/picture", {layer:Number($("pictureLayer").value), pixels:picturePixels});
-    Object.keys(pictureLayerCache).forEach(key => delete pictureLayerCache[key]);
+    invalidatePictureCache();
     refreshPictureLayer();
     setMessage("pictureMessage", "Uploaded " + data.pixels + " colors and activated Picture " + (data.layer + 1) + "."); showToast("Image stored on keyboard"); await loadStatus();
   } catch (error) { setMessage("pictureMessage", error.message, true); showToast(error.message, true); }
@@ -1230,10 +1335,13 @@ function screenTo565() {
 
 $("screenFile").onchange = event => {
   const file = event.target.files[0]; if (!file) return;
+  if (screenObjectUrl) URL.revokeObjectURL(screenObjectUrl);
+  screenObjectUrl = URL.createObjectURL(file);
   const image = new Image();
   image.onload = () => { screenImage = image; drawScreenPreview(); setMessage("screenMessage", "Screen preview ready. Upload when it looks right."); };
-  image.onerror = () => setMessage("screenMessage", "Could not decode that image.", true);
-  image.src = URL.createObjectURL(file);
+  image.onerror = () => { screenImage = null; drawScreenPreview(); setMessage("screenMessage", "Could not decode that image.", true); };
+  image.src = screenObjectUrl;
+  event.target.value = "";
 };
 $("applyScreen").onclick = async () => {
   if (!screenImage) { setMessage("screenMessage", "Choose an image first.", true); return; }
@@ -1246,23 +1354,45 @@ $("applyScreen").onclick = async () => {
   try {
     const data = await jsonPost("/api/screen", {image:btoa(bin), box:packed.box, layer:Number($("screenLayer").value)});
     setMessage("screenMessage", "Screen image uploaded to Picture " + (data.layer + 1) + "."); showToast("Screen image uploaded");
+    await loadStatus();
   } catch (error) { setMessage("screenMessage", error.message, true); showToast(error.message, true); }
   button.disabled = false;
 };
 
+$("reportRate").onchange = () => { rateDirty = true; };
 $("applyRate").onclick = async () => {
-  try { await jsonPost("/api/rate", {hz:Number($("reportRate").value)}); setMessage("settingsMessage", "Report rate applied."); showToast("Report rate updated"); await loadStatus(); }
+  try {
+    await jsonPost("/api/rate", {hz:Number($("reportRate").value)});
+    rateDirty = false;
+    setMessage("settingsMessage", "Report rate applied."); showToast("Report rate updated"); await loadStatus();
+  }
   catch (error) { setMessage("settingsMessage", error.message, true); }
 };
 document.querySelectorAll("[data-option]").forEach(node => node.onchange = async () => {
-  try { await jsonPost("/api/option", {[node.dataset.option]:node.checked ? 1 : 0}); setMessage("settingsMessage", "Option updated."); }
-  catch (error) { node.checked = !node.checked; setMessage("settingsMessage", error.message, true); }
+  const desired = node.checked;
+  node.dataset.pending = "1";
+  try {
+    await jsonPost("/api/option", {[node.dataset.option]:desired ? 1 : 0});
+    setMessage("settingsMessage", "Option updated.");
+  } catch (error) {
+    node.checked = !desired;
+    setMessage("settingsMessage", error.message, true);
+  } finally {
+    delete node.dataset.pending;
+  }
 });
 $("factoryReset").onclick = async () => {
   const confirmed = window.confirm("Factory reset will erase stored mappings, macros, images, profiles, and lighting settings. Continue?");
   if (!confirmed) return;
   const button = $("factoryReset"); button.disabled = true; setMessage("resetMessage", "Resetting keyboard and waiting for defaults...");
-  try { await jsonPost("/api/reset", {}); setMessage("resetMessage", "Factory defaults restored."); showToast("Keyboard reset"); current = null; await loadStatus(); await loadMatrix(); }
+  try {
+    await jsonPost("/api/reset", {});
+    invalidatePictureCache();
+    overviewLightDirty = false; profileSelDirty = false; lightUserEdited = false; lastLightSig = null;
+    setMessage("resetMessage", "Factory defaults restored."); showToast("Keyboard reset");
+    current = null; loadedProfile = null;
+    await loadStatus(); await loadMatrix();
+  }
   catch (error) { setMessage("resetMessage", error.message, true); showToast(error.message, true); }
   button.disabled = false;
 };
@@ -1275,10 +1405,10 @@ function populateProfileSelects() {
 }
 function syncProfileSelects(value) {
   profile = value;
-  [ "profileSel", "mapProfileSel" ].forEach(id => {
-    const el = $(id);
-    if (el && el.value !== String(value)) el.value = String(value);
-  });
+  const mapEl = $("mapProfileSel");
+  if (mapEl && mapEl.value !== String(value)) mapEl.value = String(value);
+  const ovEl = $("profileSel");
+  if (ovEl && !profileSelDirty && ovEl.value !== String(value)) ovEl.value = String(value);
 }
 async function switchProfile(value) {
   if (profileBusy) return;
@@ -1286,15 +1416,17 @@ async function switchProfile(value) {
   try {
     await jsonPost("/api/profile", {profile: value});
     profile = value;
+    profileSelDirty = false;
     syncProfileSelects(value);
     setMessage("profileMessage", "Switched to profile " + (value + 1) + ".");
     showToast("Profile " + (value + 1));
     current = null;
     await loadStatus();
-    await loadMatrix();
+    if (document.getElementById("view-mapping").classList.contains("active")) await loadMatrix();
   } catch (error) { setMessage("profileMessage", error.message, true); showToast(error.message, true); }
   profileBusy = false;
 }
+$("profileSel").onchange = () => { profileSelDirty = true; };
 $("profileApply").onclick = () => switchProfile(Number($("profileSel").value));
 $("mapProfileSel").onchange = () => switchProfile(Number($("mapProfileSel").value));
 
@@ -1311,19 +1443,40 @@ $("readPower").onclick = async () => {
     setMessage("powerMessage", "Current power settings loaded.");
   } catch (error) { setMessage("powerMessage", error.message, true); }
 };
+function intField(id, min, max, label) {
+  const raw = $(id).value.trim();
+  if (!/^-?\d+$/.test(raw)) throw new Error(label + " must be an integer");
+  const n = Number(raw);
+  if (n < min || n > max) throw new Error(label + " must be " + min + ".." + max);
+  return n;
+}
 $("applyPower").onclick = async () => {
+  let body;
   try {
-    const body = {
+    body = {
       action: "set",
-      debounce: Number($("pwDebounce").value),
-      time_bt: Number($("pwSleepBt").value),
-      time_24: Number($("pwSleep24").value),
-      deep_bt: Number($("pwDeepBt").value),
-      deep_24: Number($("pwDeep24").value),
-      battery_lp: Number($("pwBatteryLp").value),
+      debounce: intField("pwDebounce", 0, 255, "Debounce"),
+      time_bt: intField("pwSleepBt", 0, 65535, "BT light sleep"),
+      time_24: intField("pwSleep24", 0, 65535, "2.4G light sleep"),
+      deep_bt: intField("pwDeepBt", 0, 65535, "BT deep sleep"),
+      deep_24: intField("pwDeep24", 0, 65535, "2.4G deep sleep"),
+      battery_lp: intField("pwBatteryLp", 0, 100, "Low-battery warn"),
     };
+  } catch (error) {
+    setMessage("powerMessage", error.message, true); showToast(error.message, true); return;
+  }
+  try {
     const data = await jsonPost("/api/power", body);
-    setMessage("powerMessage", "Power settings applied (debounce " + data.updated.debounce + " ms).");
+    const updated = data.updated || {};
+    if (updated.debounce != null) $("pwDebounce").value = updated.debounce;
+    if (updated.sleep) {
+      $("pwSleepBt").value = updated.sleep[0];
+      $("pwSleep24").value = updated.sleep[1];
+      $("pwDeepBt").value = updated.sleep[2];
+      $("pwDeep24").value = updated.sleep[3];
+    }
+    if (updated.battery_lp != null) $("pwBatteryLp").value = updated.battery_lp;
+    setMessage("powerMessage", "Power settings applied (debounce " + updated.debounce + " ms).");
     showToast("Power settings applied");
   } catch (error) { setMessage("powerMessage", error.message, true); showToast(error.message, true); }
 };
@@ -1336,9 +1489,13 @@ $("backupDownload").onclick = async () => {
     const data = await api("/api/backup");
     const blob = new Blob([JSON.stringify(data, null, 2)], {type: "application/json"});
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    a.href = url;
     a.download = "nj81-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+    a.style.display = "none";
+    document.body.appendChild(a);
     a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
     setMessage("backupMessage", "Backup downloaded.");
   } catch (error) { setMessage("backupMessage", error.message, true); }
   button.disabled = false;
@@ -1350,6 +1507,9 @@ $("backupFile").onchange = async event => {
     const data = JSON.parse(text);
     setMessage("backupMessage", "Restoring " + (data.profiles || []).length + " profiles...");
     await jsonPost("/api/restore", {data});
+    invalidatePictureCache();
+    overviewLightDirty = false; profileSelDirty = false; lightUserEdited = false;
+    lastLightSig = null; loadedProfile = null;
     setMessage("backupMessage", "Backup restored.");
     showToast("Backup restored");
     current = null; await loadStatus(); await loadMatrix();

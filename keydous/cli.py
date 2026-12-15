@@ -3,16 +3,18 @@
 
 Usage:
   python -m keydous.cli list
-  python -m keydous.cli info [--ble ADDR]
-  python -m keydous.cli battery [--ble ADDR]
+  python -m keydous.cli --ble ADDR info
+  python -m keydous.cli --ble ADDR battery
   python -m keydous.cli profile                # print active profile
-  python -m keydous.cli profile set N
+  python -m keydous.cli profile N              # switch to profile N (0..5)
   python -m keydous.cli report-rate
   python -m keydous.cli report-rate set 1000
   python -m keydous.cli option
   python -m keydous.cli option set win_key_lock=1 led_off=0
   python -m keydous.cli light
   python -m keydous.cli light set breath --speed 2 --value 4 --rgb FFA500
+  python -m keydous.cli light wave --rgb 00A040 --dazzle
+  python -m keydous.cli remap --list [--profile N]
   python -m keydous.cli reset
   python -m keydous.cli raw --cmd 131 --data 00 --scheme 0   # low-level
 """
@@ -132,8 +134,14 @@ def cmd_profile(args):
 
 def cmd_report_rate(args):
     # Accept: `report-rate` (get), `report-rate 500`,
-    # `report-rate set 500` (legacy form).
+    # `report-rate set 500` (legacy form), `report-rate get`.
     value = args.value
+    if args.set == "get" and value is not None:
+        print("error: 'report-rate get' takes no value", file=sys.stderr)
+        return 1
+    if args.set == "set" and value is None:
+        print("error: 'report-rate set' needs a value", file=sys.stderr)
+        return 1
     if value is None and args.set not in (None, "get", "set"):
         try:
             value = int(args.set)
@@ -141,34 +149,67 @@ def cmd_report_rate(args):
             print(f"error: invalid report rate {args.set!r} "
                   "(choose 125, 250, 500, 1000)", file=sys.stderr)
             return 1
+    if value is not None and value not in (125, 250, 500, 1000):
+        print("error: report rate must be 125, 250, 500, or 1000 Hz",
+              file=sys.stderr)
+        return 1
     with _open_device(args) as dev:
         kb = protocol.Keyboard(dev)
         if value is None:
             print(f"{kb.report_rate()} Hz")
         else:
-            if value not in (125, 250, 500, 1000):
-                print("error: report rate must be 125, 250, 500, or 1000 Hz",
-                      file=sys.stderr)
-                return 1
             kb.set_report_rate(value)
             print(f"report rate set to {value} Hz")
     return 0
 
 
+_OPTION_FLAGS = ("win_key_lock", "system", "wasd_arrow_exchange", "led_off",
+                 "s_led_off", "keyboard_mode", "keyboard_lock")
+_OPTION_BYTES = ("fn_matrix", "power_save")
+
+
 def cmd_option(args):
+    sets = list(args.set)
+    if sets and sets[0] == "set":
+        sets = sets[1:]          # allow `option set k=v`
+    kw = {}
+    for item in sets:
+        if "=" not in item:
+            print(f"error: expected KEY=VALUE, got {item!r}", file=sys.stderr)
+            return 1
+        k, _, v = item.partition("=")
+        k = k.strip()
+        v = v.strip()
+        if k in _OPTION_FLAGS:
+            try:
+                n = int(v)
+            except ValueError:
+                print(f"error: {k} must be 0 or 1", file=sys.stderr)
+                return 1
+            if n not in (0, 1):
+                print(f"error: {k} must be 0 or 1", file=sys.stderr)
+                return 1
+            kw[k] = n
+        elif k in _OPTION_BYTES:
+            try:
+                n = int(v)
+            except ValueError:
+                print(f"error: {k} must be 0..255", file=sys.stderr)
+                return 1
+            if not 0 <= n <= 255:
+                print(f"error: {k} must be 0..255", file=sys.stderr)
+                return 1
+            kw[k] = n
+        else:
+            print(f"error: unknown option {k!r}; choose from: "
+                  + ", ".join(_OPTION_FLAGS + _OPTION_BYTES), file=sys.stderr)
+            return 1
     with _open_device(args) as dev:
         kb = protocol.Keyboard(dev)
-        sets = list(args.set)
-        if sets and sets[0] == "set":
-            sets = sets[1:]          # allow `option set k=v`
-        if not sets:
+        if not kw:
             for k, v in kb.keyboard_option().items():
                 print(f"{k}: {int(v)}")
             return 0
-        kw = {}
-        for item in sets:
-            k, _, v = item.partition("=")
-            kw[k.strip()] = int(v)
         kb.set_keyboard_option(**kw)
         print("option updated")
     return 0
@@ -187,10 +228,35 @@ def _parse_rgb(s):
 
 def cmd_light(args):
     # Accept both `light breath` and legacy `light set breath` (docstring form).
-    mode_name = args.set
-    if isinstance(mode_name, list):
-        mode_name = [a for a in mode_name if a != "set"]
-        mode_name = mode_name[0] if mode_name else None
+    modes = args.set
+    if isinstance(modes, list):
+        modes = [a for a in modes if a != "set"]
+        if len(modes) > 1:
+            print(f"error: expected one mode, got {len(modes)}", file=sys.stderr)
+            return 1
+        mode_name = modes[0] if modes else None
+    else:
+        mode_name = modes
+    mode = None
+    if mode_name is not None:
+        mode = protocol.LED_MODES.get(mode_name)
+        if mode is None:
+            print(f"unknown mode {mode_name!r}; choose from: "
+                  + ", ".join(protocol.LED_MODES), file=sys.stderr)
+            return 1
+        if not 0 <= args.speed <= 4:
+            print("error: speed must be 0..4", file=sys.stderr)
+            return 1
+        if not 0 <= args.value <= 4:
+            print("error: value must be 0..4", file=sys.stderr)
+            return 1
+        if args.param is not None and not 0 <= args.param <= 255:
+            print("error: param must be 0..255", file=sys.stderr)
+            return 1
+        if args.dazzle and mode not in protocol.LED_DAZZLE_MODES:
+            print(f"error: mode {mode_name!r} does not support --dazzle",
+                  file=sys.stderr)
+            return 1
     with _open_device(args) as dev:
         kb = protocol.Keyboard(dev)
         if mode_name is None:
@@ -199,12 +265,7 @@ def cmd_light(args):
                   f"value: {cur['value']} param: {cur['param']} "
                   f"rgb: #{cur['rgb']:06x}")
             return 0
-        mode = protocol.LED_MODES.get(mode_name)
-        if mode is None:
-            print(f"unknown mode {mode_name!r}; choose from: "
-                  + ", ".join(protocol.LED_MODES), file=sys.stderr)
-            return 1
-        rgb = args.rgb or 0xFFFFFF
+        rgb = 0xFFFFFF if args.rgb is None else args.rgb
         kb.set_light(mode, speed=args.speed, value=args.value,
                      param=args.param, dazzle=args.dazzle,
                      r=(rgb >> 16) & 0xFF, g=(rgb >> 8) & 0xFF, b=rgb & 0xFF)
@@ -219,9 +280,23 @@ def cmd_reset(args):
 
 
 def cmd_raw(args):
+    if not 0 <= args.raw_cmd <= 255:
+        print("error: --cmd must be 0..255", file=sys.stderr)
+        return 1
+    try:
+        data = bytes.fromhex(args.data)
+    except ValueError as exc:
+        print(f"error: invalid --data hex: {exc}", file=sys.stderr)
+        return 1
+    max_len = {checksum.BIT7: 6, checksum.BIT8: 7, checksum.NONE: 63}[
+        args.scheme]
+    if len(data) > max_len:
+        print(f"error: --data too long for scheme "
+              f"{checksum.NAMES[args.scheme]} (max {max_len} bytes)",
+              file=sys.stderr)
+        return 1
     with _open_device(args) as dev:
-        resp = dev.command(args.raw_cmd, bytes.fromhex(args.data),
-                           scheme=args.scheme)
+        resp = dev.command(args.raw_cmd, data, scheme=args.scheme)
         print("resp:", _print_hex(resp))
     return 0
 
@@ -233,19 +308,26 @@ def cmd_remap(args):
     hid_names = _json.load(open(
         __import__("os").path.join(__import__("os").path.dirname(
             __import__("os").path.abspath(__file__)), "hid_key_names.json")))
-    name2hid = {v.lower(): int(k) for k, v in hid_names.items()}
+    name2hid = {v.lower(): int(k) for k, v in hid_names.items() if v}
 
     def resolve(value):
+        if not value:
+            return None
+        if value.lower().startswith("0x"):
+            try:
+                return int(value, 16)
+            except ValueError:
+                return None
         if value.isdigit():
             return int(value)
         return name2hid.get(value.lower())
 
+    if args.profile is not None and not 0 <= args.profile <= 5:
+        print("error: profile must be 0..5", file=sys.stderr)
+        return 1
     with _open_device(args) as dev:
         kb = protocol.Keyboard(dev)
         if args.profile is not None:
-            if not 0 <= args.profile <= 5:
-                print("error: profile must be 0..5", file=sys.stderr)
-                return 1
             profile = args.profile
         else:
             profile = kb.profile()
@@ -315,12 +397,15 @@ def build_parser():
     gui.add_argument("--port", type=int, default=8765)
 
     rm = sub.add_parser("remap", help="key remapping")
-    rm.add_argument("--list", action="store_true", help="list current matrix")
-    rm.add_argument("--get", type=int, metavar="POS", help="show one position")
-    rm.add_argument("--set", metavar="POS=KEY",
-                    help="remap position to key (hid code or name, e.g. 0=a)")
-    rm.add_argument("--disable", type=int, metavar="POS",
-                    help="disable a key position")
+    rm_group = rm.add_mutually_exclusive_group(required=True)
+    rm_group.add_argument("--list", action="store_true",
+                          help="list current matrix")
+    rm_group.add_argument("--get", type=int, metavar="POS",
+                          help="show one position")
+    rm_group.add_argument("--set", metavar="POS=KEY",
+                          help="remap position to key (hid code/name, e.g. 0=a)")
+    rm_group.add_argument("--disable", type=int, metavar="POS",
+                          help="disable a key position")
     rm.add_argument("--profile", type=int, default=None, metavar="N",
                     help="profile 0..5 (default: active profile)")
 

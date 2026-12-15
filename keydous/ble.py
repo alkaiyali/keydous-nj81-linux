@@ -123,7 +123,13 @@ async def _dbus_run(address, payload):
     try:
         adapter_path, device_path = await _find_device(bus, address,
                                                        BLE_SERVICE_UUID)
-        await _call(bus, device_path, "org.bluez.Device1", "Connect")
+        try:
+            await _call(bus, device_path, "org.bluez.Device1", "Connect")
+        except BLEError as exc:
+            # BlueZ keeps the LE link up between clients; connecting an
+            # already-connected device reports org.bluez.Error.AlreadyConnected.
+            if "AlreadyConnected" not in str(exc):
+                raise
         # wait for services resolved
         await asyncio.sleep(1.0)
 
@@ -135,7 +141,9 @@ async def _dbus_run(address, payload):
 
         responses = []
 
-        def on_prop(iface, changed, invalidated):
+        def on_prop(iface, changed, invalidated, path=None):
+            if path != tx_handle:
+                return
             if iface != "org.bluez.GattCharacteristic1":
                 return
             if not isinstance(changed, dict):
@@ -150,7 +158,7 @@ async def _dbus_run(address, payload):
                     pass
 
         # subscribe to notify on TX
-        await _add_match(bus, on_prop)
+        await _add_match(bus, on_prop, path=tx_handle)
         await _call(bus, tx_handle, "org.bluez.GattCharacteristic1",
                     "StartNotify")
         await asyncio.sleep(0.2)
@@ -160,14 +168,22 @@ async def _dbus_run(address, payload):
             await _call(bus, rx_handle, "org.bluez.GattCharacteristic1",
                         "WriteValue", payload[i:i + mtu],
                         {"type": Variant("s", "command")})
-        # Wait for the first notification (up to ~1.2 s), then give any
-        # remaining chunks a short window to arrive.
-        for _ in range(12):
-            if responses:
+        # Wait for the response, collecting all notification chunks. A
+        # 64-byte feature report arrives as several ~20-byte notifications.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2.0
+        last_change = None
+        last_len = 0
+        while loop.time() < deadline:
+            if responses and len(responses) != last_len:
+                last_len = len(responses)
+                last_change = loop.time()
+            total = sum(len(chunk) for chunk in responses)
+            if total >= 64:
                 break
-            await asyncio.sleep(0.1)
-        if responses:
-            await asyncio.sleep(0.15)
+            if last_change is not None and loop.time() - last_change >= 0.5:
+                break
+            await asyncio.sleep(0.05)
 
         try:
             await _call(bus, tx_handle, "org.bluez.GattCharacteristic1",
@@ -223,6 +239,13 @@ def _guess_sig(body):
     return "".join(sigs)
 
 
+def _unwrap(value):
+    """Unwrap a dbus-next Variant (raw Message bodies use Variant values)."""
+    while hasattr(value, "value"):
+        value = value.value
+    return value
+
+
 async def _find_device(bus, address, service_uuid):
     from dbus_next import Message, MessageType
     reply = await bus.call(Message(
@@ -237,9 +260,9 @@ async def _find_device(bus, address, service_uuid):
             adapter_path = path
         if "org.bluez.Device1" in ifaces:
             props = ifaces["org.bluez.Device1"]
-            if str(props.get("Address", "")).upper() == address:
+            if str(_unwrap(props.get("Address", ""))).upper() == address:
                 device_path = path
-                adapter_path = props.get("Adapter", adapter_path)
+                adapter_path = _unwrap(props.get("Adapter", adapter_path))
     if device_path is None:
         raise BLEError(f"device {address} not found (is it paired/scanned?)")
     return adapter_path, device_path
@@ -259,32 +282,37 @@ async def _find_char(bus, device_path, uuid):
             continue
         if "org.bluez.GattCharacteristic1" not in ifaces:
             continue
-        if str(ifaces["org.bluez.GattCharacteristic1"].get("UUID",
-                                                          "")).lower() == wanted:
+        props = ifaces["org.bluez.GattCharacteristic1"]
+        if str(_unwrap(props.get("UUID", ""))).lower() == wanted:
             return path
     return None
 
 
-async def _add_match(bus, callback):
+async def _add_match(bus, callback, path=None):
     """Subscribe to BlueZ PropertiesChanged signals for GATT characteristics."""
     from dbus_next import Message, MessageType
+    rule = ("type='signal',interface='org.freedesktop.DBus.Properties',"
+            "member='PropertiesChanged'")
+    if path:
+        rule += f",path='{path}'"
     await bus.call(Message(
         destination="org.freedesktop.DBus",
         path="/org/freedesktop/DBus",
         interface="org.freedesktop.DBus",
         member="AddMatch",
         signature="s",
-        body=["type='signal',interface='org.freedesktop.DBus.Properties',"
-              "member='PropertiesChanged'"]))
+        body=[rule]))
 
     def handler(message):
         if (message.message_type == MessageType.SIGNAL
                 and message.interface == "org.freedesktop.DBus.Properties"
                 and message.member == "PropertiesChanged"
-                and len(message.body) >= 2):
+                and len(message.body) >= 2
+                and (path is None or message.path == path)):
             try:
                 callback(message.body[0], message.body[1],
-                         message.body[2] if len(message.body) > 2 else [])
+                         message.body[2] if len(message.body) > 2 else [],
+                         message.path)
             except Exception:
                 pass
         return False

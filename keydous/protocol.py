@@ -124,6 +124,8 @@ class Keyboard:
         return self.dev.command(Cmd.GET_PROFILE)[1]
 
     def set_profile(self, profile: int):
+        if not 0 <= int(profile) <= 5:
+            raise ValueError("profile must be 0..5")
         buf = bytearray(64)
         buf[0] = Cmd.SET_PROFILE
         buf[1] = profile & 0xFF
@@ -140,9 +142,12 @@ class Keyboard:
         return r[2]
 
     def set_debounce(self, ms: int):
+        ms = int(ms)
+        if not 0 <= ms <= 255:
+            raise ValueError("debounce must be 0..255 ms")
         buf = bytearray(64)
         buf[0] = Cmd.SET_DEBOUNCE
-        buf[2] = ms & 0xFF
+        buf[2] = ms
         self.dev.send_feature(checksum.apply(buf, checksum.BIT7))
         time.sleep(0.5)
         return ms
@@ -161,10 +166,13 @@ class Keyboard:
         """Write sleep timers in minutes. Params are placed at bytes 8..15
         (vendor layout); readback returns them at bytes 1..8."""
         cur = self.sleep_time()
-        time_bt = cur[0] if time_bt is None else time_bt
-        time_24 = cur[1] if time_24 is None else time_24
-        deep_bt = cur[2] if deep_bt is None else deep_bt
-        deep_24 = cur[3] if deep_24 is None else deep_24
+        time_bt = cur[0] if time_bt is None else int(time_bt)
+        time_24 = cur[1] if time_24 is None else int(time_24)
+        deep_bt = cur[2] if deep_bt is None else int(deep_bt)
+        deep_24 = cur[3] if deep_24 is None else int(deep_24)
+        values = (time_bt, time_24, deep_bt, deep_24)
+        if any(v < 0 or v > 0xFFFF for v in values):
+            raise ValueError("sleep timers must be 0..65535 minutes")
         buf = bytearray(64)
         buf[0] = Cmd.SET_SLEEPTIME
         for off, value in ((8, time_bt), (10, time_24),
@@ -184,30 +192,35 @@ class Keyboard:
         time.sleep(0.5)
         return buf[1]
 
-    def report_rate(self):
+    def _resolve_profile(self, profile):
+        if profile is None:
+            profile = self.profile()
+        profile = int(profile)
+        if not 0 <= profile <= 5:
+            raise ValueError("profile must be 0..5")
+        return profile
+
+    def report_rate(self, profile=None):
         """Polling rate in Hz."""
-        buf = bytearray(64)
-        buf[0] = Cmd.GET_REPORT
-        buf[1] = self.profile()
-        r = self.dev.command(Cmd.GET_REPORT, bytes([buf[1]]))
+        profile = self._resolve_profile(profile)
+        r = self.dev.command(Cmd.GET_REPORT, bytes([profile]))
         return {1: 1000, 2: 500, 4: 250, 8: 125}.get(r[2], r[2])
 
-    def set_report_rate(self, hz: int):
+    def set_report_rate(self, hz: int, profile=None):
         code = {1000: 1, 500: 2, 250: 4, 125: 8}.get(hz)
         if code is None:
             raise ValueError("report rate must be 125, 250, 500, or 1000 Hz")
+        profile = self._resolve_profile(profile)
         buf = bytearray(64)
         buf[0] = Cmd.SET_REPORT
-        buf[1] = self.profile()
+        buf[1] = profile
         buf[2] = code
         self.dev.send_feature(checksum.apply(buf, checksum.BIT7))
 
-    def keyboard_option(self):
+    def keyboard_option(self, profile=None):
         """Returns dict of the KBOPTION bitfield at response[2]."""
-        buf = bytearray(64)
-        buf[0] = Cmd.GET_KBOPTION
-        buf[1] = self.profile()
-        r = self.dev.command(Cmd.GET_KBOPTION, bytes([buf[1]]))
+        profile = self._resolve_profile(profile)
+        r = self.dev.command(Cmd.GET_KBOPTION, bytes([profile]))
         opt = r[2]
         return {
             "win_key_lock": bool(opt & 0x01),
@@ -225,23 +238,25 @@ class Keyboard:
                             wasd_arrow_exchange=None, led_off=None,
                             s_led_off=None, keyboard_mode=None,
                             keyboard_lock=None, fn_matrix=None,
-                            power_save=None):
-        cur = self.keyboard_option()
-        opt = 0
-        if win_key_lock is not None:
-            cur["win_key_lock"] = win_key_lock
-        if system is not None:
-            cur["system"] = system
-        if wasd_arrow_exchange is not None:
-            cur["wasd_arrow_exchange"] = wasd_arrow_exchange
-        if led_off is not None:
-            cur["led_off"] = led_off
-        if s_led_off is not None:
-            cur["s_led_off"] = s_led_off
-        if keyboard_mode is not None:
-            cur["keyboard_mode"] = keyboard_mode
-        if keyboard_lock is not None:
-            cur["keyboard_lock"] = keyboard_lock
+                            power_save=None, profile=None):
+        profile = self._resolve_profile(profile)
+        cur = self.keyboard_option(profile)
+        flags = {
+            "win_key_lock": win_key_lock,
+            "system": system,
+            "wasd_arrow_exchange": wasd_arrow_exchange,
+            "led_off": led_off,
+            "s_led_off": s_led_off,
+            "keyboard_mode": keyboard_mode,
+            "keyboard_lock": keyboard_lock,
+        }
+        for key, value in flags.items():
+            if value is not None:
+                cur[key] = bool(value)
+        fn_value = cur["fn_matrix"] if fn_matrix is None else int(fn_matrix)
+        ps_value = cur["power_save"] if power_save is None else int(power_save)
+        if not 0 <= fn_value <= 255 or not 0 <= ps_value <= 255:
+            raise ValueError("fn_matrix and power_save must be 0..255")
         opt = (int(cur["win_key_lock"]) | int(cur["system"]) << 2
                | int(cur["wasd_arrow_exchange"]) << 3
                | int(cur["led_off"]) << 4 | int(cur["s_led_off"]) << 5
@@ -249,10 +264,10 @@ class Keyboard:
                | int(cur["keyboard_lock"]) << 7)
         buf = bytearray(64)
         buf[0] = Cmd.SET_KBOPTION
-        buf[1] = self.profile()
+        buf[1] = profile
         buf[2] = opt
-        buf[3] = cur["fn_matrix"] if fn_matrix is None else fn_matrix
-        buf[4] = cur["power_save"] if power_save is None else power_save
+        buf[3] = fn_value
+        buf[4] = ps_value
         self.dev.send_feature(checksum.apply(buf, checksum.BIT7))
 
     # -- reset ------------------------------------------------------------
@@ -288,6 +303,7 @@ class Keyboard:
             param = YC500_PARAM.get(mode, 0)
         if dazzle and mode in LED_DAZZLE_MODES:
             param = (param & 0xF0) | 6
+        speed = max(0, min(4, int(speed)))
         value = max(0, min(4, int(value)))
         if mode == 0:
             value = 0
@@ -308,8 +324,6 @@ class Keyboard:
         r = self.dev.command(Cmd.GET_LEDPARAM)
         speed = 4 - r[2]
         rgb = (r[5] << 16) | (r[6] << 8) | r[7]
-        if rgb == 0xFB0EFA:
-            rgb = 0xFFFFFF
         return {"mode": r[1], "speed": speed, "value": r[3],
                 "param": r[4], "option": (r[4] >> 4) & 0x0F,
                 "dazzle": (r[4] & 0x0F) == 6,
@@ -346,9 +360,9 @@ LED_MODES = {
 }
 
 # Default param byte per mode (YC500). Verified on NJ81 fw 0x0513:
-# the low nibble selects a preset COMMONCOLOR (0=white, 1..6) and is
-# substituted for the sent RGB; param 7 (NORMAL) / 8 (DAZZLE) make the
-# firmware display the exact RGB we send. Direction modes keep their
+# the low nibble selects a preset COMMONCOLOR (0..5) and is substituted
+# for the sent RGB; param 7 (NORMAL) displays the exact RGB we send and
+# param 6 (DAZZLE) cycles colors automatically. Direction modes keep their
 # direction bits in the high nibble (wave: right=0,left=1,down=2,up=3;
 # snake/kaleidoscope/line-wave/circle-wave/fireworks: 0 vs 16), music
 # modes use 4, user picture uses USEROP (0/16/32/48/64).
@@ -398,9 +412,15 @@ class Matrix:
         self.dev = dev
 
     def _read_chunks(self, cmd, profile=0):
+        profile = int(profile)
+        if not 0 <= profile <= 5:
+            raise ValueError("profile must be 0..5")
         chunks = []
         for chunk in range(self.CHUNKS):
             r = self.dev.command_raw(cmd, bytes([profile, chunk]))
+            if len(r) != 64:
+                raise ValueError(
+                    f"short matrix response (chunk {chunk}: {len(r)} bytes)")
             chunks.append(r)
         return b"".join(chunks)
 
@@ -417,8 +437,23 @@ class Matrix:
         return [list(data[i * 4:i * 4 + 4])
                 for i in range(self.MATRIX_SIZE)]
 
+    @staticmethod
+    def _validated_cfg(position, cfg, profile):
+        position = int(position)
+        profile = int(profile)
+        if not 0 <= position < Matrix.MATRIX_SIZE:
+            raise ValueError("matrix position must be 0..127")
+        if not 0 <= profile <= 5:
+            raise ValueError("profile must be 0..5")
+        if not isinstance(cfg, (list, tuple)) or len(cfg) != 4:
+            raise ValueError("key config must contain four bytes")
+        values = [int(v) for v in cfg]
+        if any(v < 0 or v > 255 for v in values):
+            raise ValueError("key config bytes must be 0..255")
+        return position, profile, values
+
     def set_key(self, position: int, cfg, profile=0):
-        assert 0 <= position < self.MATRIX_SIZE
+        position, profile, cfg = self._validated_cfg(position, cfg, profile)
         buf = bytearray(64)
         buf[0] = Cmd.SET_KEYMATRIX_SIMPLE
         buf[1] = profile
@@ -428,7 +463,7 @@ class Matrix:
         time.sleep(0.05)
 
     def set_fn_key(self, position: int, cfg, profile=0):
-        assert 0 <= position < self.MATRIX_SIZE
+        position, profile, cfg = self._validated_cfg(position, cfg, profile)
         buf = bytearray(64)
         buf[0] = Cmd.SET_FN_SIMPLE
         buf[1] = profile
@@ -447,26 +482,30 @@ class Matrix:
 
 
 class Macro:
-    """Macro storage (GET/SET_MACRO 0x8B/0x0B, verified on fw 0x0513).
+    """Macro storage (GET/SET_MACRO 0x8B/0x0B, documented for YC500).
 
     Read: GET_MACRO (0x8B) [1]=index, [2]=chunk 0..3 -> 256 raw bytes.
-    Write: SET_MACRO (0x0B) [1]=index, then 56-byte blocks
-    ([2]=chunk, [3]=56, [4]=last-flag) followed by the data bytes.
+    Write: SET_MACRO (0x0B) 8-byte header
+    [0x0B, index, 0, 1, chunk, 0, 0, BIT7-checksum] followed by 56 data
+    bytes at bytes 8..63 (at most 5 chunks; 256-byte storage).
 
     Event stream (vendor `buffToMacroEvents`):
       u16LE count (repeat count), then 2-byte events [hid, flags] where
-      flags bit7 = up, low 7 bits = delay (0..127 ms).  A delay > 127 ms
-      is stored as [hid, flags, d0, d1] with d0/d1 = u16LE delay and the
-      next event starting after those 4 bytes.
+      flags bit7 = up, low 7 bits = delay (1..127 ms).  A zero delay or a
+      delay > 127 ms is stored as [hid, flags, d0, d1] with d0/d1 = u16LE
+      delay and the next event starting after those 4 bytes.
     """
 
     SLOTS = 32
     CHUNKS = 4
+    CHUNK_BYTES = 56
+    MAX_BYTES = CHUNKS * 64          # 256 bytes readable back
 
     def __init__(self, dev):
         self.dev = dev
 
     def read(self, index: int):
+        index = int(index)
         if not 0 <= index < self.SLOTS:
             raise ValueError("macro index must be 0..31")
         stream = bytearray()
@@ -476,31 +515,40 @@ class Macro:
             buf[1] = index
             buf[2] = chunk
             self.dev.send_feature(checksum.apply(buf, checksum.BIT7))
-            stream += self.dev.get_feature()
+            resp = self.dev.get_feature()
+            if len(resp) != 64:
+                raise ValueError("short macro response")
+            stream += resp
             time.sleep(0.02)
         return self.decode(bytes(stream))
 
     def write(self, index: int, events, repeat: int = 1):
         """Store a macro. `events` is a list of dicts:
         {"hid": int, "up": bool, "delay": int ms}."""
+        index = int(index)
         if not 0 <= index < self.SLOTS:
             raise ValueError("macro index must be 0..31")
         payload = self.encode(events, repeat)
-        # The firmware stores a macro in at most 5 chunks of 56 bytes.
-        if len(payload) > 5 * 56:
-            raise ValueError("macro payload too large (max 280 bytes)")
-        # pad to a 56-byte multiple
-        if len(payload) % 56:
-            payload += b"\x00" * (56 - len(payload) % 56)
-        chunks = (len(payload) + 55) // 56
+        if len(payload) > self.MAX_BYTES:
+            raise ValueError(
+                f"macro payload too large (max {self.MAX_BYTES} bytes)")
+        # pad to a 56-byte multiple (at most 5 chunks of 56 bytes)
+        if len(payload) % self.CHUNK_BYTES:
+            payload += b"\x00" * (self.CHUNK_BYTES
+                                  - len(payload) % self.CHUNK_BYTES)
+        chunks = len(payload) // self.CHUNK_BYTES
         for chunk in range(chunks):
             buf = bytearray(64)
             buf[0] = Cmd.SET_MACRO
             buf[1] = index
-            buf[2] = chunk
-            buf[3] = 56
-            buf[4] = 1 if chunk == chunks - 1 else 0
-            buf[5:5 + 56] = payload[chunk * 56:chunk * 56 + 56]
+            buf[2] = 0
+            buf[3] = 1
+            buf[4] = chunk
+            buf[5] = 0
+            buf[6] = 0
+            start = chunk * self.CHUNK_BYTES
+            part = payload[start:start + self.CHUNK_BYTES]
+            buf[8:8 + len(part)] = part
             self.dev.send_feature(checksum.apply(buf, checksum.BIT7))
             time.sleep(0.05)
         time.sleep(0.3)
@@ -525,41 +573,45 @@ class Macro:
     @staticmethod
     def decode(data):
         """Return {"repeat": int, "events": [...]} from a raw macro buffer."""
+        if len(data) < 2:
+            return {"repeat": 0, "events": []}
         repeat = data[0] | data[1] << 8
         events = []
         a = 2
-        n = data[a:a + 4]
-        a += 4
-        while a <= len(data):
-            if n[0] == 249:
-                events.append({"type": "mouse_move", "dx": n[2], "dy": n[3]})
-                if n[1]:
-                    events.append({"type": "delay", "ms": n[1] >> 1})
-                elif a + 2 <= len(data):
-                    events.append({"type": "delay",
-                                   "ms": data[a] | data[a + 1] << 8})
-                    a += 2
-            elif 4 <= n[0] <= 239:
-                events.append({"type": "keyboard",
-                               "hid": n[0],
-                               "up": bool(n[1] & 0x80)})
-                if n[1] & 0x7F:
-                    events.append({"type": "delay", "ms": n[1] & 0x7F})
-                    a -= 2
-                else:
-                    events.append({"type": "delay",
-                                   "ms": n[2] | n[3] << 8})
-            else:
-                events.append({"type": "special", "code": n[0]})
-                if n[1] & 0x7F:
-                    events.append({"type": "delay", "ms": n[1] & 0x7F})
-                    a -= 2
-                else:
-                    events.append({"type": "delay", "ms": n[2] | n[3] << 8})
-            n = data[a:a + 4]
-            if n == b"\x00\x00\x00\x00" or not n:
+        n_data = len(data)
+        while a + 2 <= n_data:
+            b0, b1 = data[a], data[a + 1]
+            if b0 == 0 and b1 == 0:
                 break
-            a += 4
+            if b0 == 249:            # mouse move: 4-byte record
+                if a + 4 > n_data:
+                    break
+                events.append({"type": "mouse_move",
+                               "dx": data[a + 2], "dy": data[a + 3]})
+                if b1:
+                    events.append({"type": "delay", "ms": b1 >> 1})
+                    a += 4
+                elif a + 6 <= n_data:
+                    events.append({"type": "delay",
+                                   "ms": data[a + 4] | data[a + 5] << 8})
+                    a += 6
+                else:
+                    a += 4
+                continue
+            if 4 <= b0 <= 239:
+                events.append({"type": "keyboard", "hid": b0,
+                               "up": bool(b1 & 0x80)})
+            else:
+                events.append({"type": "special", "code": b0})
+            if b1 & 0x7F:
+                events.append({"type": "delay", "ms": b1 & 0x7F})
+                a += 2
+            else:
+                if a + 4 > n_data:
+                    break
+                events.append({"type": "delay",
+                               "ms": data[a + 2] | data[a + 3] << 8})
+                a += 4
         return {"repeat": repeat,
                 "events": [e for e in events
                            if not (e["type"] == "delay" and e["ms"] == 0)]}
@@ -615,7 +667,10 @@ class UserPicture:
             buf[1] = layer
             buf[2] = chunk
             self.dev.send_feature(checksum.apply(buf, checksum.BIT7))
-            stream += self.dev.get_feature()
+            resp = self.dev.get_feature()
+            if len(resp) != 64:
+                raise ValueError("short user-picture response")
+            stream += resp
             time.sleep(0.02)
         return [(stream[pos * 3], stream[pos * 3 + 1], stream[pos * 3 + 2])
                 for pos in range(self.POSITIONS)]

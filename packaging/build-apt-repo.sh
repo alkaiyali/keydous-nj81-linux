@@ -43,19 +43,26 @@ gpg --homedir "$GNUPG" --armor --export "$KEYID" > "$OUT/apt-repo.asc"
 cp "$SRC"/keydous-nj81_*_all.deb "$OUT/pool/$COMP/k/keydous-nj81/"
 
 # --- Packages ----------------------------------------------------------------
+REPO_URL="${REPO_URL:-https://alkaiyali.github.io/keydous-nj81-linux/}"
 pushd "$OUT" >/dev/null
+rm -f "dists/$DIST/Release" "dists/$DIST/InRelease" \
+      "dists/$DIST/Release.gpg"
 dpkg-scanpackages --arch all "pool/$COMP" 2>/dev/null \
   | sed "s|Pool:|pool:|" \
   > "dists/$DIST/$COMP/binary-$ARCH/Packages"
 gzip -9n -c "dists/$DIST/$COMP/binary-$ARCH/Packages" \
   > "dists/$DIST/$COMP/binary-$ARCH/Packages.gz"
+# Write Release outside the scanned tree first; redirecting into
+# dists/$DIST/Release would make apt-ftparchive hash its own partial file.
+TMP_RELEASE="$(mktemp)"
 apt-ftparchive --md5 --sha1 --sha256 -o "APT::FTPArchive::Release::Origin=Keydous NJ81 Driver" \
   -o "APT::FTPArchive::Release::Label=keydous-nj81" \
   -o "APT::FTPArchive::Release::Suite=$DIST" \
   -o "APT::FTPArchive::Release::Codename=$DIST" \
   -o "APT::FTPArchive::Release::Components=$COMP" \
   -o "APT::FTPArchive::Release::Architectures=$ARCH" \
-  release "dists/$DIST" > "dists/$DIST/Release"
+  release "dists/$DIST" > "$TMP_RELEASE"
+mv "$TMP_RELEASE" "dists/$DIST/Release"
 popd >/dev/null
 
 gpg --homedir "$GNUPG" --default-key "$KEYID" --detach-sign --armor \
@@ -66,18 +73,25 @@ gpg --homedir "$GNUPG" --default-key "$KEYID" --clearsign \
 cat > "$OUT/README.md" <<EOF
 # APT repository: keydous-nj81
 
+This directory is served at
+**$REPO_URL** (GitHub Pages).
+
 Add the repo and install:
 
 \`\`\`sh
 sudo install -Dm644 apt-repo.asc /etc/apt/keyrings/keydous-nj81.asc
-echo "deb [signed-by=/etc/apt/keyrings/keydous-nj81.asc] <REPO_URL> stable main" \\
+echo "deb [signed-by=/etc/apt/keyrings/keydous-nj81.asc] $REPO_URL stable main" \\
   | sudo tee /etc/apt/sources.list.d/keydous-nj81.list
 sudo apt update
 sudo apt install keydous-nj81
 \`\`\`
 
-Replace \`<REPO_URL>\` with the HTTPS URL that serves this directory
-(see the project README for GitHub Pages instructions).
+Or install the \`.deb\` directly from a GitHub release:
+
+\`\`\`sh
+wget https://github.com/alkaiyali/keydous-nj81-linux/releases/latest/download/keydous-nj81_1.1.0_all.deb
+sudo apt install ./keydous-nj81_1.1.0_all.deb
+\`\`\`
 
 Signing key: \`apt-repo.asc\`
 EOF

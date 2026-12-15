@@ -1,6 +1,10 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "keydous-nj81"
-version = "1.0.0"
+version = "1.1.0"
 description = "Open-source Linux driver and web GUI for the Keydous NJ81 keyboard"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -9,12 +13,18 @@ authors = [{ name = "YappLeCunt" }]
 dependencies = []
 
 [project.optional-dependencies]
-ble = ["dbus-next"]
+ble = ["dbus-next", "bleak"]
 gui = ["PyGObject"]
 test = ["pytest"]
 
 [project.scripts]
 keydous-driver = "keydous.cli:main"
+
+[tool.setuptools]
+packages = ["keydous"]
+
+[tool.setuptools.package-data]
+keydous = ["gui.html", "*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,6 +1,6 @@
 pkgbase = keydous-nj81
 	pkgdesc = Open-source Linux driver and web GUI for the Keydous NJ81 keyboard - key mapping, RGB lighting, screen upload, profiles, music/screen follow
-	pkgver = 1.0.0
+	pkgver = 1.1.0
 	pkgrel = 1
 	url = https://github.com/alkaiyali/keydous-nj81-linux
 	arch = any
@@ -9,8 +9,9 @@ pkgbase = keydous-nj81
 	depends = python
 	depends = python-gobject
 	depends = webkit2gtk-4.1
-	optdepends = python-dbus-next: Bluetooth battery reading
-	source = keydous-nj81-1.0.0.tar.gz::https://github.com/alkaiyali/keydous-nj81-linux/archive/refs/tags/v1.0.0.tar.gz
+	optdepends = python-dbus-next: Bluetooth support (BlueZ D-Bus)
+	optdepends = python-bleak: Bluetooth support (alternative backend)
+	source = keydous-nj81-1.1.0.tar.gz::https://github.com/alkaiyali/keydous-nj81-linux/archive/refs/tags/v1.1.0.tar.gz
 	sha256sums = a351a42eafed67e3b0a0b3baa873ce2d2963093875a16a885b1e3a39abd554d6
 
 pkgname = keydous-nj81
