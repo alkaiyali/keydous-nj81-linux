@@ -176,7 +176,7 @@ class Keyboard:
         return self.sleep_time()
 
     def set_battery_lp(self, percent: int):
-        """Low-battery warning threshold percent (SET_BATTERY_LP 0x02)."""
+        """Low-battery warning threshold percent (SET_BATTERY_LP 0x03)."""
         buf = bytearray(64)
         buf[0] = Cmd.SET_BATTERY_LP
         buf[1] = max(0, min(100, int(percent)))
@@ -193,7 +193,9 @@ class Keyboard:
         return {1: 1000, 2: 500, 4: 250, 8: 125}.get(r[2], r[2])
 
     def set_report_rate(self, hz: int):
-        code = {1000: 1, 500: 2, 250: 4, 125: 8}.get(hz, 0)
+        code = {1000: 1, 500: 2, 250: 4, 125: 8}.get(hz)
+        if code is None:
+            raise ValueError("report rate must be 125, 250, 500, or 1000 Hz")
         buf = bytearray(64)
         buf[0] = Cmd.SET_REPORT
         buf[1] = self.profile()
@@ -284,8 +286,8 @@ class Keyboard:
         """
         if param is None:
             param = YC500_PARAM.get(mode, 0)
-            if dazzle and mode in LED_DAZZLE_MODES:
-                param = (param & 0xF0) | 6
+        if dazzle and mode in LED_DAZZLE_MODES:
+            param = (param & 0xF0) | 6
         value = max(0, min(4, int(value)))
         if mode == 0:
             value = 0
@@ -359,9 +361,10 @@ YC500_PARAM = {
 }
 
 # Modes that support the Dazzle (color cycling) low nibble 6. Matches the
-# vendor UI: every RGB-capable mode except off, neon, and user picture.
-LED_DAZZLE_MODES = {1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17,
-                    18, 19, 23, 24}
+# vendor UI: every RGB-capable mode except off, neon, user picture, and the
+# trigger modes (8/9/19) whose param byte is a trigger setting, not a color.
+LED_DAZZLE_MODES = {1, 2, 4, 5, 6, 7, 10, 11, 12, 14, 15, 16, 17,
+                    18, 23, 24}
 
 YC500_OPTIONS = {
     "wave": {0: "right", 1: "left", 2: "down", 3: "up"},
@@ -432,7 +435,9 @@ class Matrix:
         buf[2] = position
         buf[8:12] = cfg
         self.dev.send_feature(checksum.apply(buf, checksum.BIT7))
-        time.sleep(0.05)
+        # FIRMWARE.md: rapid back-to-back Fn writes can wedge the interface;
+        # space them out (>= 0.5 s) so the firmware settles between writes.
+        time.sleep(0.5)
 
     def reset_key(self, position: int, profile=0):
         self.set_key(position, [0, 0, 0, 0], profile)
@@ -481,6 +486,9 @@ class Macro:
         if not 0 <= index < self.SLOTS:
             raise ValueError("macro index must be 0..31")
         payload = self.encode(events, repeat)
+        # The firmware stores a macro in at most 5 chunks of 56 bytes.
+        if len(payload) > 5 * 56:
+            raise ValueError("macro payload too large (max 280 bytes)")
         # pad to a 56-byte multiple
         if len(payload) % 56:
             payload += b"\x00" * (56 - len(payload) % 56)
@@ -504,8 +512,10 @@ class Macro:
         for ev in events:
             hid = int(ev["hid"]) & 0xFF
             flag = 0x80 if ev.get("up") else 0
-            delay = int(ev.get("delay", 0))
-            if delay <= 127:
+            delay = max(0, min(0xFFFF, int(ev.get("delay", 0))))
+            # flags low7==0 means the next two bytes are a u16LE delay,
+            # so a zero delay must use the 4-byte form too.
+            if 0 < delay <= 127:
                 buf += bytes([hid, flag | delay])
             else:
                 buf += bytes([hid, flag, delay & 0xFF, (delay >> 8) & 0xFF])

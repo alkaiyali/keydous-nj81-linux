@@ -206,7 +206,7 @@ def cmd_light(args):
             return 1
         rgb = args.rgb or 0xFFFFFF
         kb.set_light(mode, speed=args.speed, value=args.value,
-                     param=args.param,
+                     param=args.param, dazzle=args.dazzle,
                      r=(rgb >> 16) & 0xFF, g=(rgb >> 8) & 0xFF, b=rgb & 0xFF)
         print(f"light set to {mode_name}")
     return 0
@@ -241,30 +241,51 @@ def cmd_remap(args):
         return name2hid.get(value.lower())
 
     with _open_device(args) as dev:
+        kb = protocol.Keyboard(dev)
+        if args.profile is not None:
+            if not 0 <= args.profile <= 5:
+                print("error: profile must be 0..5", file=sys.stderr)
+                return 1
+            profile = args.profile
+        else:
+            profile = kb.profile()
         m = Matrix(dev)
         if args.list:
-            matrix = m.read()
+            matrix = m.read(profile)
             for pos, cfg in enumerate(matrix):
                 if any(cfg):
                     print(f"{pos:3d}: {keyconfig.decode(cfg, hid_names)}")
             return 0
         if args.get is not None:
-            cfg = m.read()[args.get]
+            if not 0 <= args.get < Matrix.MATRIX_SIZE:
+                print("error: position must be 0..127", file=sys.stderr)
+                return 1
+            cfg = m.read(profile)[args.get]
             print(f"pos {args.get}: {cfg} = "
                   f"{keyconfig.decode(cfg, hid_names)}")
             return 0
         if args.set is not None:
-            pos, _, target = args.set.partition("=")
-            pos = int(pos)
+            pos_text, _, target = args.set.partition("=")
+            try:
+                pos = int(pos_text)
+            except ValueError:
+                print(f"invalid position {pos_text!r}", file=sys.stderr)
+                return 1
+            if not 0 <= pos < Matrix.MATRIX_SIZE:
+                print("error: position must be 0..127", file=sys.stderr)
+                return 1
             hid = resolve(target.strip())
-            if hid is None:
+            if hid is None or not 0 <= hid <= 255:
                 print(f"unknown key {target!r}", file=sys.stderr)
                 return 1
-            m.remap(pos, hid)
+            m.remap(pos, hid, profile=profile)
             print(f"pos {pos} -> {hid_names.get(str(hid), hid)} ({hid})")
             return 0
         if args.disable is not None:
-            m.reset_key(int(args.disable))
+            if not 0 <= args.disable < Matrix.MATRIX_SIZE:
+                print("error: position must be 0..127", file=sys.stderr)
+                return 1
+            m.reset_key(args.disable, profile=profile)
             print(f"pos {args.disable} disabled")
             return 0
     return 0
@@ -300,6 +321,8 @@ def build_parser():
                     help="remap position to key (hid code or name, e.g. 0=a)")
     rm.add_argument("--disable", type=int, metavar="POS",
                     help="disable a key position")
+    rm.add_argument("--profile", type=int, default=None, metavar="N",
+                    help="profile 0..5 (default: active profile)")
 
     sp = sub.add_parser("profile", help="get/set active profile")
     sp.add_argument("value", nargs="?", type=int, metavar="N")
@@ -318,6 +341,8 @@ def build_parser():
     lt.add_argument("--value", type=int, default=4)
     lt.add_argument("--param", type=int, default=None)
     lt.add_argument("--rgb", type=_parse_rgb, default=None)
+    lt.add_argument("--dazzle", action="store_true",
+                    help="enable Dazzle color cycling (low nibble 6)")
 
     sub.add_parser("reset", help="restore defaults / reset device")
 

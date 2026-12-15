@@ -657,7 +657,7 @@ function buildKeyboard() {
     node.className = "key";
     node.dataset.value = key.value;
     node.style.left = ((key.x - minX) * scale + 10) + "px";
-    node.style.top = ((maxY - key.y) * scale + 10) + "px";
+    node.style.top = ((maxY - (key.y + key.h)) * scale + 10) + "px";
     node.style.width = (key.w * scale - 3) + "px";
     node.style.height = (key.h * scale - 3) + "px";
     if (key.w < 40) node.classList.add("compact");
@@ -785,7 +785,7 @@ async function applyMapping(disable = false) {
   if (fnLayer && reservedKeys.has(current.position)) {
     const entry = matrix[current.position];
     const what = disable ? "Disabling" : "Storing an action on";
-    askOverwrite(current.label + " currently holds the native Fn shortcut \"" + (entry ? entry.name : "special") + "\" (" + what + " removes that shortcut). Overwrite it or choose another key.");
+    askOverwrite(current.label + " currently holds the native Fn shortcut \"" + (entry ? entry.name : "special") + "\" (" + what + " removes that shortcut). Overwrite it or choose another key.", () => doApply(disable));
     return;
   }
   await doApply(disable);
@@ -921,7 +921,7 @@ $("lightMode").onchange = updateLightOption;
 $("lightSpeed").oninput = updateLightPreview;
 $("lightValue").oninput = updateLightPreview;
 $("lightColor").oninput = updateLightPreview;
-$("lightOption").onchange = updateLightPreview;
+$("lightOption").onchange = () => { refreshPictureLayer(); updateLightPreview(); };
 $("readLight").onclick = loadStatus;
 $("overviewLightApply").onclick = async () => {
   const mode = $("overviewLightMode").value;
@@ -973,7 +973,7 @@ function buildLightStage() {
     const el = document.createElement("div");
     el.className = "key";
     el.style.left = ((key.x - b.minX) * PREVIEW_SCALE) + "px";
-    el.style.top = ((b.maxY - key.y) * PREVIEW_SCALE) + "px";
+    el.style.top = ((b.maxY - (key.y + key.h)) * PREVIEW_SCALE) + "px";
     el.style.width = (key.w * PREVIEW_SCALE) + "px";
     el.style.height = (key.h * PREVIEW_SCALE) + "px";
     stage.appendChild(el);
@@ -1047,7 +1047,7 @@ function previewColors(t) {
       }
       case "line_wave": {
         const line = (t * 62 * vel) % 240;
-        const dist = opt === 16 ? Math.abs(k.x - line) : Math.abs(k.y - line);
+        const dist = Math.abs(k.x - line);
         c = scaleC(base, Math.max(0, 1 - dist / 46)); break;
       }
       case "laser": {
@@ -1152,7 +1152,7 @@ function drawPicture() {
     const position = POSMAP[key.value];
     if (position === undefined) return;
     const x = ox + (key.x - bounds.minX) * scale;
-    const y = oy + (bounds.maxY - key.y) * scale;
+    const y = oy + (bounds.maxY - (key.y + key.h)) * scale;
     const w = key.w * scale - 2, h = key.h * scale - 2;
     const sample = ctx.getImageData(Math.max(0, Math.floor(x + w / 2)), Math.max(0, Math.floor(y + h / 2)), 1, 1).data;
     const rgb = {position, r:sample[0], g:sample[1], b:sample[2]}; picturePixels.push(rgb);
@@ -1182,6 +1182,8 @@ $("applyPicture").onclick = async () => {
   const button = $("applyPicture"); button.disabled = true; setMessage("pictureMessage", "Writing " + picturePixels.length + " key colors...");
   try {
     const data = await jsonPost("/api/picture", {layer:Number($("pictureLayer").value), pixels:picturePixels});
+    Object.keys(pictureLayerCache).forEach(key => delete pictureLayerCache[key]);
+    refreshPictureLayer();
     setMessage("pictureMessage", "Uploaded " + data.pixels + " colors and activated Picture " + (data.layer + 1) + "."); showToast("Image stored on keyboard"); await loadStatus();
   } catch (error) { setMessage("pictureMessage", error.message, true); showToast(error.message, true); }
   button.disabled = false;

@@ -374,6 +374,7 @@ def _set_screen(body):
         protocol.Keyboard(dev).set_light(
             protocol.LED_MODES["user_picture"], speed=0, value=4,
             param=layer * 16, r=0, g=0, b=0)
+    _screen_cache.update(at=time.time(), present=True)
     return {"ok": True, "bytes": len(pixels), "box": list(box),
             "layer": layer}
 
@@ -517,54 +518,104 @@ def _backup(body):
     return data
 
 
+def _norm_cfg(cfg):
+    """Validate one 4-byte key config from a backup file."""
+    if not isinstance(cfg, (list, tuple)) or len(cfg) != 4:
+        return None
+    try:
+        values = [int(v) for v in cfg]
+    except (TypeError, ValueError):
+        return None
+    if any(v < 0 or v > 255 for v in values):
+        return None
+    return values
+
+
 def _restore(body):
     data = body.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("profiles"), list):
         raise ValueError("backup data missing")
+    # Validate every profile/key entry up front so a malformed backup cannot
+    # leave the keyboard half-restored.
+    profiles = []
+    for prof in data["profiles"]:
+        if not isinstance(prof, dict):
+            raise ValueError("invalid profile entry in backup")
+        p = int(prof.get("profile", -1))
+        if not 0 <= p <= 5:
+            continue
+        base = prof.get("base")
+        fn = prof.get("fn")
+        base_cfg = None
+        fn_cfg = None
+        if isinstance(base, list) and len(base) == protocol.Matrix.MATRIX_SIZE:
+            base_cfg = [_norm_cfg(cfg) for cfg in base]
+            if any(cfg is None for cfg in base_cfg):
+                raise ValueError(f"invalid base config in profile {p}")
+        if isinstance(fn, list) and len(fn) == protocol.Matrix.MATRIX_SIZE:
+            fn_cfg = [_norm_cfg(cfg) for cfg in fn]
+            if any(cfg is None for cfg in fn_cfg):
+                raise ValueError(f"invalid Fn config in profile {p}")
+        profiles.append((p, base_cfg, fn_cfg))
     with _device() as dev:
         matrix = protocol.Matrix(dev)
         kb = protocol.Keyboard(dev)
-        for prof in data["profiles"]:
-            p = int(prof["profile"])
-            if not 0 <= p <= 5:
-                continue
-            base = prof.get("base")
-            fn = prof.get("fn")
-            if isinstance(base, list) and len(base) == matrix.MATRIX_SIZE:
-                for pos, cfg in enumerate(base):
-                    if any(cfg):
-                        matrix.set_key(pos, list(cfg[:4]), p)
-            if isinstance(fn, list) and len(fn) == matrix.MATRIX_SIZE:
-                for pos, cfg in enumerate(fn):
-                    if any(cfg):
-                        matrix.set_fn_key(pos, list(cfg[:4]), p)
+        for p, base_cfg, fn_cfg in profiles:
+            if base_cfg is not None:
+                current = matrix.read(p)
+                for pos, cfg in enumerate(base_cfg):
+                    if current[pos] != cfg:
+                        matrix.set_key(pos, cfg, p)
+            if fn_cfg is not None:
+                current = matrix.read_fn(p)
+                for pos, cfg in enumerate(fn_cfg):
+                    if current[pos] != cfg:
+                        matrix.set_fn_key(pos, cfg, p)
         light = data.get("light") or {}
         name = light.get("name")
         if name in protocol.LED_MODES:
-            rgb = light.get("rgb", 0xFFFFFF)
+            rgb = int(light.get("rgb", 0xFFFFFF)) & 0xFFFFFF
+            param = light.get("param")
+            if param is None and isinstance(light.get("option"), dict):
+                option = light["option"].get("value")
+                if option is not None:
+                    param = _light_param(name, {"option": option})
             kb.set_light(
                 protocol.LED_MODES[name],
-                speed=light.get("speed", 0), value=light.get("value", 4),
+                speed=int(light.get("speed", 0)),
+                value=int(light.get("value", 4)),
+                param=None if param is None else int(param),
                 r=(rgb >> 16) & 0xFF, g=(rgb >> 8) & 0xFF, b=rgb & 0xFF,
                 dazzle=bool(light.get("dazzle")))
         if "debounce" in data:
             kb.set_debounce(int(data["debounce"]))
         if isinstance(data.get("sleep"), list) and len(data["sleep"]) == 4:
             kb.set_sleep_time(*(int(x) for x in data["sleep"]))
+        if "battery_lp" in data:
+            kb.set_battery_lp(int(data["battery_lp"]))
         if isinstance(data.get("pictures"), dict):
             pic = protocol.UserPicture(dev)
             for layer, pixels in data["pictures"].items():
-                if isinstance(pixels, list):
-                    for pos, rgb in enumerate(pixels[:128]):
-                        if isinstance(rgb, (list, tuple)) and len(rgb) == 3:
-                            pic.set_pixel(int(layer), pos, *rgb)
+                if not isinstance(pixels, list):
+                    continue
+                layer_i = int(layer)
+                if not 0 <= layer_i < protocol.UserPicture.LAYERS:
+                    continue
+                for pos, rgb in enumerate(pixels[:128]):
+                    if isinstance(rgb, (list, tuple)) and len(rgb) == 3:
+                        pic.set_pixel(layer_i, pos, *rgb)
         if "options" in data:
             opts = data["options"]
-            kw = {k: opts[k] for k in (
-                "win_key_lock", "system", "wasd_arrow_exchange", "led_off",
-                "s_led_off", "keyboard_mode", "keyboard_lock")
-                if k in opts}
-            kb.set_keyboard_option(**{k: int(bool(v)) for k, v in kw.items()})
+            if isinstance(opts, dict):
+                kw = {k: int(bool(opts[k])) for k in (
+                    "win_key_lock", "system", "wasd_arrow_exchange",
+                    "led_off", "s_led_off", "keyboard_mode", "keyboard_lock")
+                    if k in opts}
+                if "fn_matrix" in opts:
+                    kw["fn_matrix"] = max(0, min(255, int(opts["fn_matrix"])))
+                if "power_save" in opts:
+                    kw["power_save"] = max(0, min(255, int(opts["power_save"])))
+                kb.set_keyboard_option(**kw)
         if "report_rate" in data:
             kb.set_report_rate(int(data["report_rate"]))
     return {"ok": True}
@@ -605,6 +656,14 @@ HANDLERS = {
 }
 
 
+# Read-only endpoints that may be reached with GET. Every device write
+# must be a same-origin JSON POST (see Handler._request_allowed).
+READ_HANDLERS = frozenset({"status", "matrix", "userpic", "power", "backup"})
+_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_LAN_BIND = False
+MAX_POST_BYTES = 8 * 1024 * 1024
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -619,11 +678,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    def _request_allowed(self):
+        """Reject cross-site browser requests (CSRF) and DNS rebinding."""
+        host = (self.headers.get("Host") or "").strip()
+        hostname = (urlsplit("//" + host).hostname or "").lower() if host else ""
+        if host and not _LAN_BIND and hostname not in _ALLOWED_HOSTS:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            if origin == "null" or not host:
+                return False
+            origin_parts = urlsplit(origin)
+            origin_host = (origin_parts.hostname or "").lower()
+            if (origin_parts.scheme != "http"
+                    or not (_LAN_BIND or origin_host in _ALLOWED_HOSTS)
+                    or origin_parts.netloc.lower() != host.lower()):
+                return False
+        return True
+
     def do_GET(self):
+        if not self._request_allowed():
+            self._send(403, {"ok": False, "error": "forbidden"})
+            return
         parsed = urlsplit(self.path)
         if parsed.path in ("/", "/index.html"):
             self._send(200, _PAGE, "text/html; charset=utf-8")
@@ -632,25 +713,55 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "not found"})
             return
         name = parsed.path[len("/api/"):]
+        if name not in READ_HANDLERS:
+            self._send(405, {"ok": False, "error": "method not allowed"})
+            return
         params = parse_qs(parsed.query)
         body = {
             "fn": params.get("fn", ["0"])[0] in ("1", "true", "on"),
         }
-        if "profile" in params:
-            body["profile"] = int(params["profile"][0])
+        try:
+            for key in ("profile", "layer"):
+                if key in params:
+                    body[key] = int(params[key][0])
+        except ValueError:
+            self._send(400, {"ok": False, "error": "invalid query parameter"})
+            return
         self._dispatch(name, body)
 
     def do_POST(self):
+        if not self._request_allowed():
+            self._send(403, {"ok": False, "error": "forbidden"})
+            return
         parsed = urlsplit(self.path)
         if not parsed.path.startswith("/api/"):
             self._send(404, {"ok": False, "error": "not found"})
             return
         name = parsed.path[len("/api/"):]
+        ctype = (self.headers.get("Content-Type") or "").split(
+            ";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._send(415, {"ok": False,
+                             "error": "Content-Type must be application/json"})
+            return
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(length) or b"{}")
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._send(400, {"ok": False, "error": "invalid Content-Length"})
+            return
+        if length > MAX_POST_BYTES:
+            self._send(413, {"ok": False, "error": "request body too large"})
+            return
+        try:
+            raw = self.rfile.read(length) if length else b"{}"
+            body = json.loads(raw or b"{}")
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             self._send(400, {"ok": False, "error": f"invalid JSON: {exc}"})
+            return
+        if not isinstance(body, dict):
+            self._send(400, {"ok": False, "error": "JSON body must be an object"})
             return
         self._dispatch(name, body)
 
@@ -699,8 +810,13 @@ def create_server(host="127.0.0.1", port=DEFAULT_PORT):
     run in a thread. Kept separate so the GTK app window can embed the same
     backend instead of spawning a browser.
     """
-    global _PAGE
+    global _PAGE, _ALLOWED_HOSTS, _LAN_BIND
     _PAGE = _build_page()
+    if host in ("", "0.0.0.0", "::"):
+        _LAN_BIND = True
+    else:
+        _LAN_BIND = False
+        _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", host.lower()}
     return ThreadingHTTPServer((host, port), Handler)
 
 

@@ -12,13 +12,15 @@ DIST="stable"
 COMP="main"
 ARCH="amd64"
 
-rm -rf "$OUT"
-mkdir -p "$OUT/pool/$COMP/k/keydous-nj81" \
-         "$OUT/dists/$DIST/$COMP/binary-$ARCH"
+mkdir -p "$OUT"
 
 # --- signing key (one-time; reused across runs if present) ----------------
+# Keep gnupg/ when regenerating the repo: wiping it would silently create a
+# new signing key and break apt for everyone who installed the old one.
 GNUPG="$OUT/gnupg"
-mkdir -p "$GNUPG"
+find "$OUT" -mindepth 1 -maxdepth 1 ! -name gnupg -exec rm -rf {} +
+mkdir -p "$GNUPG" "$OUT/pool/$COMP/k/keydous-nj81" \
+         "$OUT/dists/$DIST/$COMP/binary-$ARCH"
 chmod 700 "$GNUPG"
 KEYID=$(gpg --homedir "$GNUPG" --list-secret-keys --keyid-format=long 2>/dev/null \
           | awk '/^sec/{split($2,a,"/"); print a[2]; exit}')

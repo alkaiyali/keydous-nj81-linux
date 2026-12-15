@@ -6,13 +6,13 @@ pkgver=1.0.0
 pkgrel=1
 pkgdesc="Open-source Linux driver and web GUI for the Keydous NJ81 keyboard - key mapping, RGB lighting, screen upload, profiles, music/screen follow"
 arch=('any')
-url="https://github.com/YappLeCunt/keydous-nj81-linux"
+url="https://github.com/alkaiyali/keydous-nj81-linux"
 license=('MIT')
 depends=('python' 'python-gobject' 'webkit2gtk-4.1')
 optdepends=('python-dbus-next: Bluetooth battery reading')
 makedepends=('git')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/YappLeCunt/keydous-nj81-linux/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('9fb77b7424a5abbbbb203c547f213453eec35241a5ced5368a098e2810bf2195')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/alkaiyali/keydous-nj81-linux/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('a351a42eafed67e3b0a0b3baa873ce2d2963093875a16a885b1e3a39abd554d6')
 
 package() {
   cd "$srcdir/keydous-nj81-linux-$pkgver"

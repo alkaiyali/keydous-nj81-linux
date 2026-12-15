@@ -24,6 +24,11 @@ cat > "$BIN/keydous-nj81" <<EOF
 exec python3 "$DEST/keydous/appwindow.py" "\$@"
 EOF
 chmod +x "$BIN/keydous-nj81"
+cat > "$BIN/keydous-driver" <<EOF
+#!/usr/bin/env bash
+exec python3 "$DEST/keydous-driver" "\$@"
+EOF
+chmod +x "$BIN/keydous-driver"
 
 echo "==> Installing desktop entry + icon"
 mkdir -p "$APPS"
@@ -56,7 +61,8 @@ gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || tr
 
 echo "==> udev rule"
 if command -v sudo >/dev/null 2>&1; then
-    read -r -p "Install udev rule (allows unprivileged USB access)? [y/N] " ans
+    ans=""
+    read -r -p "Install udev rule (allows unprivileged USB access)? [y/N] " ans || true
     if [[ "$ans" =~ ^[Yy]$ ]]; then
         sudo cp "$SRC/udev/50-keydous.rules" /etc/udev/rules.d/50-keydous.rules
         sudo udevadm control --reload && sudo udevadm trigger

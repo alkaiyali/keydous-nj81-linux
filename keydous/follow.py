@@ -69,25 +69,29 @@ def _monitor_node():
     sources = []
     section = None
     for line in out.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("Sinks:"):
+        # wpctl draws sections with box-drawing prefixes (e.g. "├─ Sinks:") and
+        # appends "[vol: 0.40]" to node descriptions.
+        clean = re.sub(r"^[│├└─\s]+", "", line.strip())
+        if clean.startswith("Sinks:"):
             section = "sinks"
-        elif stripped.startswith("Sources:"):
+        elif clean.startswith("Sources:"):
             section = "sources"
-        elif stripped.startswith(("Streams:", "Sink endpoints:",
-                                  "Source endpoints:", "Devices:")):
+        elif clean.startswith(("Streams:", "Filters:", "Sink endpoints:",
+                               "Source endpoints:", "Devices:")):
             section = None
-        m = re.match(r"(\*?\s*)(\d+)\.\s+(.*)", stripped)
+        m = re.match(r"(\*?\s*)(\d+)\.\s+(.*)", clean)
         if not m:
             continue
+        name = re.sub(r"\s*\[[^\]]*\]\s*$", "", m.group(3)).strip()
         if section == "sinks" and m.group(1).strip() == "*":
-            sink_name = m.group(3)
+            sink_name = name
         elif section == "sources":
-            sources.append((int(m.group(2)), m.group(3)))
+            sources.append((int(m.group(2)), name))
     if sink_name:
         for sid, name in sources:
-            if name == sink_name:
+            if name == f"{sink_name}.monitor":
                 return sid
+        return f"{sink_name}.monitor"
     if sources:
         return sources[0][0]
     return None

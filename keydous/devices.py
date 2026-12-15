@@ -19,6 +19,8 @@ Vendor PID semantics across the whole table:
   0x4018 k433p/k84-single       0x401e lj_fd98t    0x4021/0x4022 yc3016a
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Optional
 
@@ -73,7 +75,6 @@ _reg(_d(0x4018, "yc500_nj81_ed", "NJ81-ED"))              # k433p / k84-single s
 
 # --- other Keydous keyboards on VID 0x3151 ---------------------------------
 _reg(_d(0x4007, "yc400_nj80", "NJ80/NJ68 (YC400)", dongle=True))
-_reg(_d(0x400B, "yc200_nj68", "NJ68 (YC200 legacy)", dongle=True))
 _reg(_d(0x401e, "yc3016a_lj_fd98t", "FD98T"))
 _reg(_d(0x4021, "yc3016a_hf_k1", "HF-K1 / FD98T (SOC)", dongle=True))
 _reg(_d(0x4022, "yc3016a_hf_k1", "HF-K1 (SOC)", dongle=True))

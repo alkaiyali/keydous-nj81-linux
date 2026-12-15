@@ -33,7 +33,9 @@ def test_checksum_none_passthrough():
 
 def test_no_duplicate_pids():
     assert len(devices.DEVICES) == len(set(devices.DEVICES))
-    assert 0x400B not in devices.DEVICES or "mouse" not in devices.DEVICES[0x400B].display_name.lower()
+    # 0x400B is common_mouse in the vendor table, never a keyboard
+    assert 0x400B not in devices.DEVICES
+    assert 0x400B not in devices.all_usb_pids()
     # NJ81 wired must not be flagged as dongle
     assert devices.DEVICES[0x4010].dongle_common is False
     assert devices.DEVICES[0x4011].dongle_common is True
@@ -78,9 +80,77 @@ def test_cli_light_accepts_legacy_set():
     assert args2.set == ["breath"]
 
 
+class _FakeDev:
+    def __init__(self):
+        self.sent = []
+
+    def send_feature(self, payload):
+        self.sent.append(bytes(payload))
+
+
+def test_light_dazzle_preserves_option():
+    dev = _FakeDev()
+    protocol.Keyboard(dev).set_light(4, speed=2, value=3, param=0x27,
+                                     r=1, g=2, b=3, dazzle=True)
+    assert dev.sent[0][4] == 0x26
+    dev = _FakeDev()
+    protocol.Keyboard(dev).set_light(1, dazzle=True)
+    assert dev.sent[0][4] == 6
+    dev = _FakeDev()
+    protocol.Keyboard(dev).set_light(4, param=0x27, dazzle=False)
+    assert dev.sent[0][4] == 0x27
+
+
+def test_monitor_node_wpctl_fallback():
+    from unittest.mock import patch
+    from keydous import follow
+
+    sample = (
+        "Audio\n"
+        " ├─ Sinks:\n"
+        " │  *   48. Built-in Audio Analog Stereo        [vol: 0.40]\n"
+        " ├─ Sources:\n"
+        " │      49. Built-in Audio Analog Stereo        [vol: 1.00]\n"
+        " │      50. Built-in Audio Analog Stereo.monitor [vol: 1.00]\n"
+        " └─ Streams:\n"
+    )
+
+    def fake_run(cmd, **_kw):
+        if cmd[0] == "pw-dump":
+            raise FileNotFoundError("pw-dump")
+        return type("Result", (), {"stdout": sample})()
+
+    with patch.object(follow.subprocess, "run", fake_run):
+        assert follow._monitor_node() == 50
+
+
+def test_rawusb_accepts_node_without_pid():
+    from keydous.rawusb import RawUsbKeyboard
+    kb = RawUsbKeyboard(node="/dev/bus/usb/003/005")
+    assert kb.node == "/dev/bus/usb/003/005"
+
+
 def test_macro_encode_decode_roundtrip():
     events = [{"hid": 4, "up": False, "delay": 10},
               {"hid": 4, "up": True, "delay": 0}]
     payload = protocol.Macro.encode(events, repeat=1)
     assert payload[0] == 1  # repeat LE
     assert len(payload) > 4
+    decoded = protocol.Macro.decode(payload + b"\x00" * 40)
+    assert decoded["repeat"] == 1
+    assert [e for e in decoded["events"] if e["type"] == "keyboard"] == [
+        {"type": "keyboard", "hid": 4, "up": False},
+        {"type": "keyboard", "hid": 4, "up": True},
+    ]
+    assert [e["ms"] for e in decoded["events"] if e["type"] == "delay"] == [10]
+
+    extended = [{"hid": 5, "up": False, "delay": 200},
+                {"hid": 5, "up": True, "delay": 0}]
+    payload2 = protocol.Macro.encode(extended, repeat=2)
+    decoded2 = protocol.Macro.decode(payload2 + b"\x00" * 40)
+    assert decoded2["repeat"] == 2
+    assert [e for e in decoded2["events"] if e["type"] == "keyboard"] == [
+        {"type": "keyboard", "hid": 5, "up": False},
+        {"type": "keyboard", "hid": 5, "up": True},
+    ]
+    assert [e["ms"] for e in decoded2["events"] if e["type"] == "delay"] == [200]

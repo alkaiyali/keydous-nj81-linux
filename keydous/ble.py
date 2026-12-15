@@ -47,14 +47,37 @@ class BLEKeyboard:
         if not self._loop.is_closed():
             self._loop.close()
 
-    def command(self, cmd, data=b"", scheme=0, pad=64):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    @staticmethod
+    def _build(cmd, data=b"", scheme=0, pad=64):
         from . import checksum
         buf = bytearray(pad)
-        buf[0] = cmd
+        buf[0] = cmd & 0xFF
         for i, b in enumerate(data):
             buf[1 + i] = b
-        payload = checksum.apply(buf, scheme)
+        return checksum.apply(buf, scheme)
+
+    def command(self, cmd, data=b"", scheme=0, pad=64):
+        payload = self._build(cmd, data, scheme, pad)
         return self._loop.run_until_complete(self._run(payload))
+
+    def command_raw(self, cmd, data=b"", scheme=0, pad=64):
+        """Same as command(); BLE responses are never echo-validated here."""
+        payload = self._build(cmd, data, scheme, pad)
+        return self._loop.run_until_complete(self._run(payload))
+
+    def send_feature(self, payload: bytes) -> None:
+        if len(payload) != 64:
+            raise ValueError("feature report payload must be 64 bytes")
+        self.write(payload)
+
+    def get_feature(self) -> bytes:
+        return self.read()
 
     def write(self, payload: bytes) -> None:
         self._loop.run_until_complete(self._run(payload))
@@ -92,7 +115,8 @@ async def _bleak_run(address, payload):
 
 async def _dbus_run(address, payload):
     """BlueZ D-Bus implementation using dbus_next (pure Python)."""
-    from dbus_next import BusType, Message, MessageType
+    from dbus_next import MessageType
+    from dbus_next.signature import Variant
     from .devices import BLE_RX_UUID, BLE_TX_UUID, BLE_SERVICE_UUID
 
     bus = await _connect_dbus()
@@ -110,15 +134,20 @@ async def _dbus_run(address, payload):
             raise BLEError(f"NUS characteristics not found on {address}")
 
         responses = []
-        started = asyncio.Event()
 
         def on_prop(iface, changed, invalidated):
-            if iface == "org.bluez.GattCharacteristic1":
-                val = changed.get("Value")
-                if val is not None:
+            if iface != "org.bluez.GattCharacteristic1":
+                return
+            if not isinstance(changed, dict):
+                return
+            val = changed.get("Value")
+            if hasattr(val, "value"):
+                val = val.value
+            if val is not None:
+                try:
                     responses.append(bytes(val))
-            if iface == "org.bluez.GattCharacteristic1" and not started.is_set():
-                started.set()
+                except (TypeError, ValueError):
+                    pass
 
         # subscribe to notify on TX
         await _add_match(bus, on_prop)
@@ -129,8 +158,16 @@ async def _dbus_run(address, payload):
         mtu = 20
         for i in range(0, len(payload), mtu):
             await _call(bus, rx_handle, "org.bluez.GattCharacteristic1",
-                        "WriteValue", payload[i:i + mtu], {"type": "command"})
-        await asyncio.sleep(0.6)
+                        "WriteValue", payload[i:i + mtu],
+                        {"type": Variant("s", "command")})
+        # Wait for the first notification (up to ~1.2 s), then give any
+        # remaining chunks a short window to arrive.
+        for _ in range(12):
+            if responses:
+                break
+            await asyncio.sleep(0.1)
+        if responses:
+            await asyncio.sleep(0.15)
 
         try:
             await _call(bus, tx_handle, "org.bluez.GattCharacteristic1",
@@ -139,7 +176,12 @@ async def _dbus_run(address, payload):
             pass
         return b"".join(responses)
     finally:
-        bus.disconnect()
+        try:
+            result = bus.disconnect()
+            if hasattr(result, "__await__"):
+                await result
+        except Exception:
+            pass
 
 
 async def _connect_dbus():
@@ -211,7 +253,10 @@ async def _find_char(bus, device_path, uuid):
         member="GetManagedObjects", signature="", body=[]))
     objects = reply.body[0]
     wanted = uuid.lower()
+    prefix = device_path.rstrip("/") + "/"
     for path, ifaces in objects.items():
+        if not path.startswith(prefix):
+            continue
         if "org.bluez.GattCharacteristic1" not in ifaces:
             continue
         if str(ifaces["org.bluez.GattCharacteristic1"].get("UUID",
@@ -221,6 +266,7 @@ async def _find_char(bus, device_path, uuid):
 
 
 async def _add_match(bus, callback):
+    """Subscribe to BlueZ PropertiesChanged signals for GATT characteristics."""
     from dbus_next import Message, MessageType
     await bus.call(Message(
         destination="org.freedesktop.DBus",
@@ -228,9 +274,40 @@ async def _add_match(bus, callback):
         interface="org.freedesktop.DBus",
         member="AddMatch",
         signature="s",
-        body=["interface='org.bluez.GattCharacteristic1'"]))
-    bus.add_message_handler(lambda m: (
-        m.message_type == MessageType.SIGNAL
-        and m.interface == "org.bluez.GattCharacteristic1"
-        and callback(m.interface, m.body[0], m.body[1])
-        if len(m.body) >= 2 else None))
+        body=["type='signal',interface='org.freedesktop.DBus.Properties',"
+              "member='PropertiesChanged'"]))
+
+    def handler(message):
+        if (message.message_type == MessageType.SIGNAL
+                and message.interface == "org.freedesktop.DBus.Properties"
+                and message.member == "PropertiesChanged"
+                and len(message.body) >= 2):
+            try:
+                callback(message.body[0], message.body[1],
+                         message.body[2] if len(message.body) > 2 else [])
+            except Exception:
+                pass
+        return False
+
+    bus.add_message_handler(handler)
+
+
+def scan_for_keyboard(address: str, timeout: float = 15.0):
+    """Discover a BLE keyboard by address (requires the `bleak` package)."""
+    address = address.upper()
+    try:
+        from bleak import BleakScanner
+    except ImportError as exc:
+        raise BLEError("BLE scanning requires the `bleak` package") from exc
+
+    async def _discover():
+        devices = await BleakScanner.discover(timeout=timeout)
+        for dev in devices:
+            if str(dev.address).upper() == address:
+                return dev.address
+        return None
+
+    found = asyncio.run(_discover())
+    if not found:
+        raise BLEError(f"device {address} not found")
+    return found

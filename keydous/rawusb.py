@@ -11,9 +11,11 @@ path (matching the daemon's behavior) is raw USB control transfers:
 
 To issue these we must detach usbhid from interface 2 (USBDEVFS
 DISCONNECT_CLAIM), which requires write access to /dev/bus/usb (see
-udev/50-keydous-usb.rules). The interface is released afterwards so
+udev/50-keydous.rules). The interface is released afterwards so
 usbhid rebinds.
 """
+
+from __future__ import annotations
 
 import ctypes
 import os
@@ -72,8 +74,8 @@ def _find_usb_node(vid: int, pid: int) -> str:
                 return f"/dev/bus/usb/{int(bus):03d}/{int(dev):03d}"
             except OSError:
                 continue
-    raise UsbBusError(f"USB device {vid:04x}:{pid:04x} not found in "
-                      f"/dev/bus/usb")
+    label = f"{vid:04x}:{pid:04x}" if pid is not None else f"{vid:04x}:*"
+    raise UsbBusError(f"USB device {label} not found in /dev/bus/usb")
 
 
 class RawUsbKeyboard:
@@ -84,7 +86,12 @@ class RawUsbKeyboard:
         self.vid = vid
         self.pid = pid
         self.interface = interface
-        self.node = node or _find_usb_node(vid, pid) if pid else None
+        if node:
+            self.node = node
+        elif pid is not None:
+            self.node = _find_usb_node(vid, pid)
+        else:
+            self.node = None
         self._fd = -1
         self._detached = False
 
@@ -97,10 +104,14 @@ class RawUsbKeyboard:
         except PermissionError as e:
             raise UsbBusError(
                 f"permission denied opening {self.node}: install "
-                f"udev/50-keydous-usb.rules or run with sudo") from e
+                f"udev/50-keydous.rules or run with sudo") from e
         except OSError as e:
             raise UsbBusError(f"failed to open {self.node}: {e}") from e
-        self._detach_usbhid()
+        try:
+            self._detach_usbhid()
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
         if self._fd >= 0:

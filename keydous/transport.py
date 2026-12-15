@@ -6,6 +6,8 @@ Permissions: /dev/hidraw* is normally root-only. Install the bundled
 udev rule (udev/50-keydous.rules) or run as root.
 """
 
+from __future__ import annotations
+
 import errno
 import fcntl
 import os
@@ -13,7 +15,8 @@ import re
 import struct
 
 from . import checksum
-from .devices import BLE_RX_UUID, BLE_SERVICE_UUID, BLE_TX_UUID, DevDesc
+from .devices import (BLE_RX_UUID, BLE_SERVICE_UUID, BLE_TX_UUID, DevDesc,
+                      is_keydous_vid)
 
 # hidraw ioctl numbers: HIDIOCSFEATURE(len) / HIDIOCGFEATURE(len) are
 # _IOC(_IOC_WRITE|_IOC_READ, 'H', nr, len) - the buffer length is encoded
@@ -62,7 +65,8 @@ class HidrawUSB:
                 continue
             vid, pid, usage, usage_page, itf = info
             # The vendor table pins the feature interface: usage 2 + 0xffff.
-            if not (usage == 2 and usage_page == 0xFFFF):
+            if not (is_keydous_vid(vid) and usage == 2
+                    and usage_page == 0xFFFF):
                 continue
             dev = DevDesc(vid, pid, usage, usage_page, itf)
             found.append(HidrawUSB(dev, f"/dev/{name}"))
@@ -154,14 +158,16 @@ class HidrawUSB:
         buf = bytearray(65)
         buf[0] = 0                       # report id
         buf[1:] = payload
-        return fcntl.ioctl(self.fd, HIDIOCSFEATURE, bytes(buf))
+        return fcntl.ioctl(self.fd, HIDIOCSFEATURE, buf)
 
     def get_feature(self, length: int = 65) -> bytes:
         """Read the feature report response. Returns the payload (bytes[1:])."""
         buf = bytearray(length)
         buf[0] = 0                       # report id to read
-        fcntl.ioctl(self.fd, HIDIOCGFEATURE, bytes(buf))
-        return bytes(buf[1:])
+        # Pass a mutable buffer so CPython mutates it in place; with an
+        # immutable bytes argument ioctl() returns a new copy instead.
+        fcntl.ioctl(self.fd, HIDIOCGFEATURE, buf)
+        return bytes(buf[1:length])
 
     # -- command round-trip ----------------------------------------------
     def command(self, cmd: int, data: bytes = b"",

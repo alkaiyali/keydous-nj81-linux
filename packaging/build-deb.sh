@@ -75,7 +75,7 @@ Architecture: $ARCH
 Maintainer: YappLeCunt <yapplecunt@users.noreply.github.com>
 Depends: python3 (>= 3.8), python3-gi, gir1.2-webkit2-4.1
 Recommends: dbus-next | bleak
-Homepage: https://github.com/YappLeCunt/keydous-nj81-linux
+Homepage: https://github.com/alkaiyali/keydous-nj81-linux
 Description: Open-source Linux driver and web GUI for the Keydous NJ81 keyboard
  Key mapping, Fn-layer editing, all RGB lighting effects with Dazzle color
  cycling, 160x80 screen image upload, per-key picture layers, 6 onboard
@@ -88,7 +88,7 @@ EOF
 cat > "$STAGE/debian/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: keydous-nj81-linux
-Source: https://github.com/YappLeCunt/keydous-nj81-linux
+Source: https://github.com/alkaiyali/keydous-nj81-linux
 
 Files: *
 Copyright: 2026 YappLeCunt and contributors
